@@ -81,6 +81,11 @@ class ProvenanceWidget(anywidget.AnyWidget):
     # a thread, and an empty one must not be taken for "no charts were recorded").
     chart_layout = traitlets.Unicode("").tag(sync=True)
     chart_restore_ready = traitlets.Bool(False).tag(sync=True)
+    # The guided tutorial (mode "guide"): the notebook decides which stop the student is on and says so here. Shape:
+    # {"title", "stops": [{"id", "title", "goal", "annotations": [str]}], "current": int, "next": {"label", "targets": [ref]} or {},
+    # "message", "reached": {"stop", "token"} or {}, "counts": {"steps", "detours"}}, where a ref is {"artifactName", "granularity",
+    # "detail"} or {"control": name}. The panel methods guide_stops, guide_at, guide_reached and guide_counts write it.
+    guide = traitlets.Dict({}).tag(sync=True)
 
 
 def _takes(function, name: str) -> bool:
@@ -109,15 +114,18 @@ def _decode_png(encoded) -> bytes | None:
 
 
 _AUTO_REFRESH_INTERVAL_SECONDS = 0.75
-_VALID_MODES = ("analyst", "reviewer")
+_VALID_MODES = ("analyst", "reviewer", "guide")
 
 
 class ProvenancePanel:
     """Python-side façade wrapping one ProvenanceWidget instance.
 
-    `mode` ("analyst" or "reviewer") is fixed at construction: it decides
-    which UI exists (annotation composer/edit/delete vs. read-only replay
-    stepper), so a reader of the notebook cannot switch themselves into it.
+    `mode` ("analyst", "reviewer" or "guide") is fixed at construction: it decides
+    which UI exists (annotation composer/edit/delete, read-only replay
+    stepper, or the guided tutorial that the notebook drives through
+    guide_stops/guide_at/guide_reached/guide_counts), so a reader of the
+    notebook cannot switch themselves into it. The guide mode keeps no
+    annotations and has no replay cursor.
     The Tree tab is hidden unless `show_tree=True` (or `tabs` includes
     "tree"); like the persona, it can't be changed from the UI.
     `empty_hint` replaces the line the analyst's list shows while there is no annotation yet, for a course that wants to
@@ -182,6 +190,8 @@ class ProvenancePanel:
         # commits made while no analysis state was recorded yet (see _persist_commit)
         self._pending_commits: list[dict] = []
         self._pending_lock = threading.Lock()
+        # last token given to a guide_reached call; it only grows, so a token is never seen twice
+        self._guide_reach_token = 0
         # Saving an annotation through a live source waits for its storage queue, which can hold minutes of
         # artifact writes. Doing that on marimo's kernel thread freezes every UI element in the notebook until it
         # drains, so such sources get one background worker (in order, so an edit never overtakes its own add).
@@ -294,6 +304,8 @@ class ProvenancePanel:
         Sources without a `persist_annotation()` method (MockProvenanceSource,
         EmptyProvenanceSource) are left exactly as ephemeral as before.
         """
+        if self._mode == "guide":
+            return
         commits = change["new"] or []
         new_commits = commits[self._persisted_commit_count:]
         self._persisted_commit_count = len(commits)
@@ -422,6 +434,8 @@ class ProvenancePanel:
             self.widget.show_tree = self._show_tree
 
     def _on_removed_changed(self, change: dict) -> None:
+        if self._mode == "guide":
+            return
         removed = change["new"] or []
         if self._mode == "reviewer":  # read-only persona: always empty
             if removed:
@@ -446,6 +460,8 @@ class ProvenancePanel:
             self.widget.removed_annotations = [*removed, source_id]
 
     def _on_edited_changed(self, change: dict) -> None:
+        if self._mode == "guide":
+            return
         edited = change["new"] or {}
         if self._mode == "reviewer":
             if edited:
@@ -465,6 +481,8 @@ class ProvenancePanel:
             _log.warning("Could not update annotation %r", annotation_id, exc_info=True)
 
     def _on_export_requested(self, change: dict) -> None:
+        if self._mode == "guide":
+            return
         request = change["new"] or {}
         if not request.get("requestId") or self._mode != "analyst":
             return
@@ -636,6 +654,34 @@ class ProvenancePanel:
             # analysis as it stands now. "python" only if nothing is recorded yet.
             state_id = self.latest_state_id or "python"
         self.widget.commits = [*self.widget.commits, {"stateId": state_id, "annotation": annotation_dict}]
+
+    def _need_guide_mode(self) -> None:
+        if self._mode != "guide":
+            raise RuntimeError("guide_* needs mode='guide'")
+
+    def guide_stops(self, title: str, stops: list[dict]) -> None:
+        """Set the tutorial's title and stops (each {"id", "title", "goal", "annotations"}); the student starts at the first one."""
+        self._need_guide_mode()
+        self.widget.guide = {
+            "title": title, "stops": stops, "current": 0, "next": {}, "message": "", "reached": {},
+            "counts": {"steps": 0, "detours": 0},
+        }
+
+    def guide_at(self, current: int, next: dict | None, message: str = "") -> None:
+        """Say which stop the student is on, what to do next ({"label", "targets"}, or None for nothing) and a message."""
+        self._need_guide_mode()
+        self.widget.guide = {**self.widget.guide, "current": current, "next": next or {}, "message": message}
+
+    def guide_reached(self, stop: int) -> None:
+        """Say the student reached a stop. Each call carries a new token, so the page sees a repeated reach too."""
+        self._need_guide_mode()
+        self._guide_reach_token += 1
+        self.widget.guide = {**self.widget.guide, "reached": {"stop": stop, "token": self._guide_reach_token}}
+
+    def guide_counts(self, steps: int, detours: int) -> None:
+        """Say how many steps the student has recorded and how many of them were detours from the guided path."""
+        self._need_guide_mode()
+        self.widget.guide = {**self.widget.guide, "counts": {"steps": steps, "detours": detours}}
 
     def _on_replay_ping(self, change) -> None:
         """Answer the player's ping. It is handled after the move it follows, so by now the notebook has redrawn for it."""
