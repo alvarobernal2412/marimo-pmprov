@@ -1,6 +1,7 @@
 import "./theme.css";
 import { segmentedControl } from "./components/segmented-control";
 import { renderCurated } from "./views/curated";
+import { mountGuide, renderGuide, stopGuide } from "./views/guide";
 import { handleExportResult } from "./export";
 import { renderTree } from "./views/tree";
 import { armPicker } from "./picker";
@@ -18,7 +19,7 @@ interface AnyModel {
   on(event: string, callback: () => void): void;
 }
 
-function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
+function render({ model, el }: { model: AnyModel; el: HTMLElement }): void | (() => void) {
   sendAgainWhenBackOnline(model);
   (el as HTMLElement & { _pwTreePortal?: HTMLElement })._pwTreePortal?.remove();
   el.innerHTML = "";
@@ -99,6 +100,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
 
   function renderTabs(): void {
     tabs.innerHTML = "";
+    if (model.get("mode") === "guide") return; // the guided tutorial has one view and no tabs
     const activeTab = model.get("active_tab") as string;
     const visibleTabs = getVisibleTabs();
     const options = [
@@ -179,6 +181,16 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   }
 
   function renderBody(): void {
+    if (model.get("mode") === "guide") {
+      body.innerHTML = "";
+      treePortal.style.display = "none";
+      treeContent.innerHTML = "";
+      const guideView = document.createElement("div");
+      body.appendChild(guideView);
+      renderGuide(guideView, model);
+      return;
+    }
+    stopGuide(model);
     const visibleTabs = getVisibleTabs();
     let activeTab = model.get("active_tab") as string;
     if (!visibleTabs.includes(activeTab)) {
@@ -236,6 +248,9 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   model.on("change:annotation_aliases", renderBody);
   model.on("change:edited_annotations", renderBody);
   model.on("change:replay", renderBody);
+  model.on("change:guide", () => {
+    if (model.get("mode") === "guide") renderBody();
+  });
   // The composer's target line reflects the selection (e.g. when it is cleared);
   // the tree tab updates its own selection state in place, so leave it alone.
   model.on("change:selection", () => {
@@ -256,6 +271,9 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   restoring._pwStopRestore?.();
   restoring._pwStopRestore = armChartRestore(model, root);
 
+  // The guided tutorial writes no annotations: no gutter button to start one. Its pop-up and road live on document.body, so they are
+  // taken away when the panel is (see mountGuide).
+  if (model.get("mode") === "guide") return mountGuide(model);
   armGutterAffordance(model, (selection) => {
     if (model.get("active_tab") !== "curated" && getVisibleTabs().includes("curated")) {
       model.set("active_tab", "curated");

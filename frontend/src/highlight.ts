@@ -24,7 +24,7 @@ const TAB_SWITCH_MS = 300; // a tab opens on the next draw of the page
 const RECHECK_MS = 1500; // a cell that finishes re-running late replaces the element that was marked
 const FLASH_COLOR = "#F59E0B";
 
-function* inTree(root: Document | ShadowRoot): Generator<HTMLElement> {
+export function* inTree(root: Document | ShadowRoot): Generator<HTMLElement> {
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
     yield el;
     if (el.shadowRoot) yield* inTree(el.shadowRoot);
@@ -39,6 +39,22 @@ export function findTargets(names: string[]): HTMLElement[] {
     if (name && wanted.has(name) && el.classList.contains("pw-annotatable")) found.push(el);
   }
   return found;
+}
+
+/**
+ * Whether what `ref` pins is on the page now: "found" when an artifact of that name is drawn and holds the pin (a ref to the whole
+ * artifact needs the artifact only), "missing" when the artifact is there without it (another map is drawn), "no-artifact" when
+ * no artifact of that name is on the page. `find` and `locate` are the page's own unless a test stands in for them.
+ */
+export function pinOnPage<R>(
+  ref: TargetRef,
+  find: (names: string[]) => R[] = findTargets as unknown as (names: string[]) => R[],
+  locate: (root: R, granularity: string, detail: string) => unknown[] = locateAll as unknown as (root: R, g: string, d: string) => unknown[],
+): "found" | "missing" | "no-artifact" {
+  const roots = find([ref.artifactName ?? ""]);
+  if (roots.length === 0) return "no-artifact";
+  if (!ref.detail) return "found";
+  return roots.some((root) => locate(root, ref.granularity ?? "", ref.detail ?? "").length > 0) ? "found" : "missing";
 }
 
 // A table or map inside a tab the reader is not on cannot be seen, so that tab is opened first. marimo keeps the content of every tab
@@ -99,6 +115,31 @@ export function highlightTargets(refs: TargetRef[]): void {
     () => findTargets(names).flatMap((root) => pinnedIn(root, refs)),
     (found) => picked.length === 0 || found.every((el) => !isWhole(el)),
   );
+}
+
+/** The refs whose pin is on the page now (see pinOnPage). */
+export function refsOnPage<R extends TargetRef>(refs: R[]): R[] {
+  return refs.filter((ref) => pinOnPage(ref) === "found");
+}
+
+let foundPoll = 0;
+
+/**
+ * Highlights only the refs whose pin is on the page, so that a pin of another map never leaves the whole map marked. The page may
+ * still be drawing (a stop is reached just as its map is drawn), so it looks every 200 ms for 6 s until one is there. A later call
+ * ends the looking of an earlier one.
+ */
+export function highlightFound(refs: TargetRef[]): void {
+  const poll = ++foundPoll;
+  if (refs.length === 0) return highlightTargets([]);
+  const started = Date.now();
+  const look = () => {
+    if (poll !== foundPoll) return;
+    const found = refsOnPage(refs);
+    if (found.length > 0) highlightTargets(found);
+    else if (Date.now() - started < GIVE_UP_MS) setTimeout(look, LOOK_EVERY_MS);
+  };
+  look();
 }
 
 // What the refs naming this artifact pin in it (see pinnedFor).
@@ -279,18 +320,40 @@ function stopMarks(): void {
   for (const stop of [...marks]) stop();
 }
 
+// Elements that keep the marks while they are on the page (the guide's pop-up): a press inside one, other than on a button, does not
+// end the marks, and neither does Escape.
+const keepers = new Set<Element>();
+
+/** Keeps the marks while `el` is on the page (see above); returns the function that stops keeping them. */
+export function keepMarksWhile(el: Element): () => void {
+  keepers.add(el);
+  return () => keepers.delete(el);
+}
+
+function kept(event: Event): boolean {
+  const live = [...keepers].filter((el) => el.isConnected);
+  if (live.length === 0) return false;
+  if (event instanceof KeyboardEvent) return true;
+  const path = event.composedPath();
+  if (path.some((node) => node instanceof HTMLButtonElement)) return false;
+  return live.some((el) => path.includes(el));
+}
+
 function untilDismissed(cleanup: () => void): void {
   function stop(): void {
     marks.delete(stop);
-    document.removeEventListener("pointerdown", stop, true);
+    document.removeEventListener("pointerdown", onPress, true);
     document.removeEventListener("keydown", onKey, true);
     cleanup();
   }
+  function onPress(event: Event): void {
+    if (!kept(event)) stop();
+  }
   function onKey(event: KeyboardEvent): void {
-    if (event.key === "Escape") stop();
+    if (event.key === "Escape" && !kept(event)) stop();
   }
   marks.add(stop);
-  document.addEventListener("pointerdown", stop, true);
+  document.addEventListener("pointerdown", onPress, true);
   document.addEventListener("keydown", onKey, true);
 }
 
