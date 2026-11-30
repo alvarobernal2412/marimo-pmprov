@@ -52,7 +52,7 @@ mo.sidebar(panel.sidebar())
 
 The persona is chosen when the panel is created and can't be changed from
 the UI: `ProvenancePanel(mode="analyst")` (annotates; `"student"` still works
-as a deprecated alias) or `mode="reviewer"`.
+as a deprecated alias) or `mode="reviewer"` (read-only, with replay). A third, `mode="guide"`, is described under Guide mode.
 
 The sidebar is one **Annotations** tab. A **Tree** tab is available too, but
 only if you opt in when creating the panel with `ProvenancePanel(show_tree=True)`;
@@ -240,6 +240,48 @@ pip install "marimo-pmprov[pdf]"
 ```
 
 From Python: `panel.export_pdf("report.pdf")`.
+
+## Guide mode
+
+`ProvenancePanel(mode="guide")` is a third panel mode, for a notebook that teaches a path through an analysis. The student sees a
+timeline of stops where the replay player would be. The control to use next glows (the road; a checkbox, **Light the road**,
+turns it off). When the notebook says a stop is reached, a card over the map pages through that stop's annotations, and the pin of each
+annotation is highlighted on the map. The panel has two sections that fold shut, **Timeline** (the stops already reached are one row,
+"n stops reached", that opens to show them) and **Annotations found**, which lists the annotations of the stops reached so far: a
+click highlights that annotation's pin on the map drawn now, or says which stop's map it is on. There is no composer, edit, delete, player or PDF export in this mode.
+
+The notebook does the matching: it decides which stop the student is on and says so through the `guide` trait, written by four
+calls (each raises `RuntimeError` outside guide mode):
+
+- `panel.guide_stops(title, stops)` sets the title and the stops, each `{"id", "title", "goal", "annotations": [annotation ids]}`. The student
+  starts at the first one.
+- `panel.guide_at(current, next, message="")` says which stop the student is on, what to do next (`{"label", "targets": [ref]}`,
+  or `None` for nothing) and a message.
+- `panel.guide_reached(stop)` says the stop's map has been reached, which opens its card.
+- `panel.guide_counts(steps, detours)` says how many steps the student has recorded and how many were detours from the path.
+
+A `ref` points at a table column or a map element (`{"artifactName", "granularity", "detail"}`, where `detail` is optional: null
+or missing means the whole artifact), or at a control of the notebook (`{"control": name}`). A control is marked for the road by
+wrapping it in an element with `data-pw-guide="<name>"`. The element stays interactive inside the wrapper:
+
+```python
+refresh = mo.ui.button(label="Refresh")
+```
+
+```python
+# the marked control is the cell's last expression, so it displays; a ref {"control": "refresh"} lights it
+mo.Html(f'<div data-pw-guide="refresh">{refresh}</div>')
+```
+
+```python
+panel = ProvenancePanel(source=source, mode="guide")
+panel.guide_stops("Find the bottleneck", [
+    {"id": "map", "title": "Read the map", "goal": "Find the slowest link", "annotations": [annotation_id]},  # annotation_id: the id of an annotation of the history
+])
+panel.guide_at(0, {"label": "Press Refresh", "targets": [{"control": "refresh"}]})
+# later, once the notebook sees that the student got there:
+panel.guide_reached(0)
+```
 
 ## Connecting a real pmprov-backed history
 

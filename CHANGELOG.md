@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.18.0
+
+### Added
+- **A guide mode for a guided tutorial.** `ProvenancePanel(mode="guide")` shows a timeline of stops in place of the player. The
+  control to use next glows (the road, turned off with **Light the road**), and when the notebook says a stop is reached, a card
+  over the map pages through the stop's annotations with each annotation's pin highlighted. **Annotations found** lists the annotations of
+  the stops reached (the timeline and that list each fold shut, and the reached stops fold into one row), and a click highlights the pin on the map drawn now, or says which stop's map it is on. There is no composer, edit,
+  delete, player or PDF export in this mode.
+- The notebook does the matching and writes the new `guide` trait through `guide_stops`, `guide_at`, `guide_reached` and
+  `guide_counts`. A control is marked for the road with an element carrying `data-pw-guide="<name>"`, and a reference to a table
+  column or a map element (`artifactName`, `granularity`, `detail`) lights that artifact.
+
 ## 0.17.0
 
 ### Added
