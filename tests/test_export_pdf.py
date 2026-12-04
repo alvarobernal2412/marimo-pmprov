@@ -537,3 +537,18 @@ def test_a_tall_picture_is_drawn_no_higher_than_a_page_holds():
     buffer = io.BytesIO()
     Image.new("RGB", (1400, 1000), "white").save(buffer, format="PNG")
     assert _image(buffer.getvalue(), 480).drawWidth == pytest.approx(432)  # an ordinary picture is as before
+
+
+def test_a_chart_recorded_as_its_picture_is_drawn_as_a_figure():
+    """After the notebook is opened again an annotation has no snapshot: the picture the step stored is all there is."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import pyplot as plt
+
+    buffer = io.BytesIO()
+    plt.figure().savefig(buffer, format="png")
+    ref = {"artifactId": "s2", "artifactName": "Bar chart", "granularity": "chart_selection", "detail": None}
+    rows = collect_rows(TREE, [{"stateId": "s2", "annotation": _annotation("a", "x", "2026-01-01T10:00:00Z", artifacts=[ref])}], [], {}, {})
+    text = text_of(build_pdf(rows, lambda row, ref: buffer.getvalue(), compress=False))
+    assert "Figure 1." in text and "PNG" not in text

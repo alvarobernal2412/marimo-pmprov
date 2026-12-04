@@ -302,7 +302,7 @@ def render_artifact(obj: Any, width: float, styles: dict):
     """(flowable, kind, detail) for a value, kind being 'Table' or 'Figure'. Never raises."""
     from reportlab.platypus import Preformatted
 
-    if isinstance(obj, _Png):
+    if isinstance(obj, bytes) and obj.startswith(element_snapshot._PNG_MAGIC):  # a chart built in Visualize is recorded as its picture
         try:
             return _image(bytes(obj), width), "Figure", ""
         except Exception:
