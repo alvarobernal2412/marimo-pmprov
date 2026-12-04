@@ -6,6 +6,10 @@
 // - the watcher marks such a figure as pending (`data-pw-pending` on its frame) until it has been drawn again;
 // - a picked selection remembers the figure it was picked in, and `currentSelection` gives the artifact that figure is now;
 // - the composer waits with adding an annotation until nothing is pending (`whenRecorded`).
+// A chart whose legend or zoom changed (figure_view.py) is not drawn again: the notebook records the view and adds a `now_as` element
+// (display.py). The watcher marks such a chart pending until that element says it recorded the view shown, and a selection in it
+// takes the id, name and snapshot of that element instead of the artifact the chart is on the page.
+import { deepAll, nowFor } from "./figure-view";
 import { readSnapshot } from "./picker";
 
 export interface Selection {
@@ -14,30 +18,35 @@ export interface Selection {
   granularity?: string;
   detail?: string | null;
   snapshot?: unknown;
-  figure?: string | null; // the id of the watched figure it was picked in (`data-pw-arrangement`)
+  figure?: string | null; // the id of the watched figure it was picked in (`data-pw-arrangement` or `data-pw-view`)
   [key: string]: unknown;
-}
-
-function deepAll(root: ParentNode, selector: string, out: HTMLElement[] = []): HTMLElement[] {
-  out.push(...Array.from(root.querySelectorAll<HTMLElement>(selector)));
-  for (const element of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
-    if (element.shadowRoot) deepAll(element.shadowRoot, selector, out);
-  }
-  return out;
 }
 
 interface FigureNow {
   pending: boolean;
   tagged: HTMLElement | null; // the artifact the figure is on the page now
   pictured: boolean; // whether a picture of it is made for the page (false: the report draws it from the recorded step)
+  // A chart whose view is recorded without drawing it again (`data-pw-view`, see figure-view.ts) stays the artifact it was: what it
+  // is now is the element the notebook made for it (`now_as`), null until there is one that says it recorded the view shown.
+  viewed?: boolean;
+  recorded?: HTMLElement | null;
 }
 
 /** What a watched figure is on the page now; null when it is not there. */
 export function figureNow(figureId: string, page: ParentNode = document): FigureNow | null {
-  const frame = deepAll(page, "[data-pw-arrangement]").find((e) => e.dataset.pwArrangement === figureId);
+  const frame = deepAll(page, "[data-pw-arrangement],[data-pw-view]").find(
+    (e) => e.dataset.pwArrangement === figureId || e.dataset.pwView === figureId,
+  );
   if (!frame) return null;
   const tagged = deepAll(frame, "[data-pw-artifact-id]")[0] ?? null;
-  return { pending: frame.dataset.pwPending === "1", tagged, pictured: frame.dataset.pwUnpictured !== "1" };
+  const pending = frame.dataset.pwPending === "1";
+  if (frame.dataset.pwArrangement !== figureId) {
+    // the view the page shows is written on the frame by the watcher
+    const id = tagged?.dataset.pwArtifactId;
+    const recorded = id ? nowFor(id, page, frame.dataset.pwViewNow) : null;
+    return { pending, tagged, pictured: !!recorded?.dataset.pwSnapshot, viewed: true, recorded };
+  }
+  return { pending, tagged, pictured: frame.dataset.pwUnpictured !== "1" };
 }
 
 /** Whether a figure on the page was dragged and has not been drawn again yet. */
@@ -50,7 +59,7 @@ export function anyPending(page: ParentNode = document): boolean {
  * again as another artifact, with its own picture), and keeps what was picked in it (a node, a link). Anything else is unchanged.
  */
 export function currentSelection(selection: Selection, now: FigureNow | null, snapshot: (element: HTMLElement) => unknown = readSnapshot): Selection {
-  const tagged = now?.tagged;
+  const tagged = now?.viewed ? now.recorded : now?.tagged;
   const id = tagged?.dataset.pwArtifactId;
   if (!selection.artifactId || !selection.figure || !tagged || !id || id === selection.artifactId) return selection;
   return {
@@ -86,12 +95,13 @@ export function whenRecorded(
     const picked = selection();
     if (!picked.figure) return true;
     const now = figureNow(picked.figure);
-    const id = now?.tagged?.dataset.pwArtifactId;
-    if (!now || !id || id === picked.artifactId) return true; // not drawn again: what was picked is what is shown
+    const source = now?.viewed ? now.recorded : now?.tagged;
+    const id = source?.dataset.pwArtifactId;
+    if (!now || !id || id === picked.artifactId) return true; // not drawn again, or no step for the view: what was picked is shown
     if (!known(id)) return false;
     if (!now.pictured) return true; // no picture is made for the page: nothing more to wait for
     settledAt ||= Date.now();
-    return readSnapshot(now.tagged as HTMLElement) !== null || Date.now() - settledAt > PICTURE_WAIT_MS;
+    return readSnapshot(source as HTMLElement) !== null || Date.now() - settledAt > PICTURE_WAIT_MS;
   };
   if (ready()) {
     done();

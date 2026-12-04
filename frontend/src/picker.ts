@@ -1,3 +1,4 @@
+import { nowFor } from "./figure-view";
 import { resolveDetail, type PickDetail } from "./resolvers";
 import { markSteady } from "./highlight";
 import { showEndSegments } from "./end-segments";
@@ -19,11 +20,12 @@ interface PickedSelection {
   figure?: string | null; // the watched figure it was picked in (see watched-figure.ts): it is drawn again when its nodes are dragged
 }
 
-// The id of the watched figure (`data-pw-arrangement`, see arrangement.py) an element is in, also from inside shadow roots.
+// The id of the watched figure (`data-pw-arrangement`, see arrangement.py, or `data-pw-view`, see figure_view.py) an element is in, also
+// from inside shadow roots.
 function watchedFigure(element: Node | null): string | null {
   let node: Node | null = element;
   while (node) {
-    const id = (node as HTMLElement).dataset?.pwArrangement;
+    const id = (node as HTMLElement).dataset?.pwArrangement ?? (node as HTMLElement).dataset?.pwView;
     if (id) return id;
     node = node.parentNode ?? ((node as ShadowRoot).host as Node | undefined) ?? null;
   }
@@ -59,6 +61,26 @@ export function readSnapshot(element: HTMLElement, page: ParentNode = document):
   } catch {
     return null;
   }
+}
+
+/**
+ * What a picked element is as the notebook says it is now: one the notebook changed without drawing it again (a table it filtered,
+ * see `now_as` in display.py) is picked as the artifact, with the name and picture, that element gives. One in a watched figure is
+ * left alone here: the figure may be waiting to be recorded, and `currentSelection` (watched-figure.ts) settles that when the
+ * annotation is added.
+ */
+export function pickedAs(
+  target: HTMLElement,
+  figure: string | null,
+  page: ParentNode = document,
+): { artifactId: string; artifactName: string; snapshot: unknown } {
+  const now = figure ? null : nowFor(target.dataset.pwArtifactId ?? "", page);
+  const element = now ?? target;
+  return {
+    artifactId: element.dataset.pwArtifactId!,
+    artifactName: element.dataset.pwArtifactName ?? "",
+    snapshot: readSnapshot(element, page),
+  };
 }
 
 export function findTaggedAncestor(el: EventTarget | null): HTMLElement | null {
@@ -235,14 +257,8 @@ export function armPicker(
     evt.preventDefault();
     evt.stopPropagation();
     const { granularity, detail } = refineGranularity(target, clickTarget, path, evt);
-    onPicked({
-      artifactId: target.dataset.pwArtifactId!,
-      artifactName: target.dataset.pwArtifactName ?? "",
-      granularity,
-      detail,
-      snapshot: readSnapshot(target),
-      figure: watchedFigure(target),
-    });
+    const figure = watchedFigure(target);
+    onPicked({ ...pickedAs(target, figure), granularity, detail, figure });
   }
 
   // The pointer left the window (no move reaches the page any more) or the window lost focus: the preview goes.
