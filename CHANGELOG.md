@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Parts of a Plotly chart can be anchored, and the PDF marks them.** On a Plotly figure that is not a Sankey, Anchor can pin a legend
+  entry (`series A_Pending`), one bar (`bar 2016-03-07 (A_Pending) = 412`), one tile of a heatmap such as a day of a calendar
+  (`tile 2016-03-07 = 412`) or one line of a WebGL line chart (`line Application_12`, from the `customdata` of its points). A part is
+  recorded by text built from the figure, never parsed back: it is found again by building the text of every part and comparing, so a
+  name with ` = ` or brackets is safe, and two parts with the same text mark the whole chart instead. The PDF report draws a bar in its
+  own colour with the rest faded, fades the other traces for a legend entry, draws a rectangle round a tile and one thick line over a
+  line, and words them (`bar 2016-03-07 of A_Pending, 412`, `day 2016-03-07, 412`, `case Application_12`). A part that is not in the
+  picture (its trace is hidden, or it lies outside the zoomed range of a recorded view) marks nothing. The report draws `Scattergl`
+  traces as `Scatter`, which a headless Chrome without WebGL can draw.
+
 ## 0.17.0
 
 ### Added

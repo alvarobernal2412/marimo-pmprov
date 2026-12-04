@@ -184,6 +184,20 @@ and the rest of the map is faded until you click or press Escape; the PDF report
 draws it in colour with the rest faded. A trace the map does not store, or one
 that cannot be told on the page, marks the whole map instead.
 
+#### Anchoring part of any other Plotly chart
+
+On any other Plotly figure, Anchor pins a legend entry, a bar, a heatmap tile or a line:
+
+| kind | recorded as | in the report |
+|---|---|---|
+| legend entry | `series A_Pending` | `series A_Pending`, the other traces faded |
+| bar | `bar 2016-03-07 (A_Pending) = 412` | `bar 2016-03-07 of A_Pending, 412`, the bar in colour, the rest faded |
+| heatmap tile (a day of a calendar) | `tile 2016-03-07 = 412` (the first two values of the tile's `customdata`, else `x, y = z`) | `day 2016-03-07, 412`, a rectangle round the tile |
+| line of a line chart | `line Application_12` (the `customdata` of its points) | `case Application_12`, the line thick in amber |
+
+The text is built from the figure and never parsed back, so names with ` = ` or brackets work; when two parts have the same text, or the
+part is not there (its trace is hidden, or it is outside the zoomed range of a recorded view), the whole chart is marked instead.
+
 ## Charts built in marimo's Visualize tab
 
 marimo draws the chart builder behind a table's **Visualize** button in the browser and keeps it there, and it offers the button only
