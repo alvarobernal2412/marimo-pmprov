@@ -3,6 +3,7 @@ import { resolveDetail, type PickDetail } from "./resolvers";
 import { markSteady } from "./highlight";
 import { showEndSegments } from "./end-segments";
 import { locateAll, type Located } from "./locators";
+import { isPlotGranularity, markUnder, partOf, partsPlotIn } from "./plotly-marks";
 import { forgetMaps, mapTracesOf, plotOf, shortTraceName, traceLabel } from "./traces";
 
 interface AnyModel {
@@ -132,8 +133,16 @@ function previewText(shape: Element, pick: PickDetail): string {
   return `${pick.granularity} ${pick.detail ?? ""}`;
 }
 
+// The part of a Plotly chart, in the chart `shape` (the one under the pointer; an artifact can hold several),
+// not the first one where it is.
+function partIn(shape: Element, pick: PickDetail): Located[] {
+  const mark = partOf(shape, pick.granularity, pick.detail ?? "");
+  return mark ? [mark] : [];
+}
+
 function previewed(artifact: HTMLElement, shape: Element, pick: PickDetail): Located[] {
-  if (pick.granularity === "trace") return locateAll(artifact, "trace", pick.detail ?? "");
+  if (isPlotGranularity(pick.granularity)) return partIn(shape, pick);
+  if (pick.granularity === "trace") return locateAll(artifact, pick.granularity, pick.detail ?? "");
   if (pick.granularity === "node") return [((shape.querySelector("rect") as SVGElement | null) ?? shape) as SVGElement];
   if (pick.granularity === "link") return [shape as SVGElement];
   return [];
@@ -169,7 +178,8 @@ function mapPreview() {
       const elements = previewed(artifact, over, pick);
       // Plotly may draw the map again under the pointer: the pick is then looked for in the new drawing, and when it is not there
       // the preview is dropped and made again at the next move.
-      const again = () => locateAll(artifact, pick.granularity, pick.detail ?? "");
+      const again = () =>
+        isPlotGranularity(pick.granularity) ? partIn(over, pick) : locateAll(artifact, pick.granularity, pick.detail ?? "");
       const lost = () => {
         undo = () => {};
         shape = null;
@@ -199,9 +209,16 @@ function mapPreview() {
   }
 
   function update(artifact: HTMLElement | null, path: EventTarget[], evt: MouseEvent): void {
-    const over = artifact ? sankeyShapeIn(path) : null;
-    if (!artifact || !over) return clear();
-    if (over !== shape || evt.altKey !== alt || over.classList.contains("sankey-node")) {
+    // A Plotly chart with parts (a legend entry, a bar, a tile, a line) has no element under the pointer to look at: the part is found
+    // by where the pointer is.
+    const plot = artifact ? partsPlotIn(path) : null;
+    const over = artifact && !plot ? sankeyShapeIn(path) : null;
+    if (!artifact || !(plot || over)) return clear();
+    if (plot) {
+      shape = null;
+      const mark = markUnder(plot, evt);
+      show(artifact, plot, mark ? { granularity: mark.granularity, detail: mark.detail } : null);
+    } else if (over && (over !== shape || evt.altKey !== alt || over.classList.contains("sankey-node"))) {
       shape = over;
       alt = evt.altKey;
       show(artifact, over, resolveDetail(path, path[0] as HTMLElement, evt));
@@ -219,6 +236,8 @@ function mapPreview() {
 
   return { update, clear };
 }
+
+const PRESSES = ["pointerdown", "mousedown", "mouseup", "pointerup", "dblclick"];
 
 export function armPicker(
   model: AnyModel,
@@ -269,6 +288,14 @@ export function armPicker(
     preview.clear();
   }
 
+  // Plotly would take a press on a legend entry for a toggle and a press in the plot for the start of a zoom, and its drag layer would
+  // take the release: a press inside a tagged chart with parts goes no further than the window, so that neither Plotly nor FigureViews
+  // (which listens on the document) sees it. The click that picks is not one of these and still comes through.
+  function onPress(evt: Event): void {
+    const path = evt.composedPath();
+    if (partsPlotIn(path) && findTaggedAncestor(path[0] ?? evt.target)) evt.stopPropagation();
+  }
+
   function onKeyDown(evt: KeyboardEvent): void {
     if (evt.key === "Escape") {
       cleanup();
@@ -282,6 +309,7 @@ export function armPicker(
     document.removeEventListener("keydown", onKeyDown, true);
     document.removeEventListener("mouseout", onLeave, true);
     window.removeEventListener("blur", onBlur);
+    for (const type of PRESSES) window.removeEventListener(type, onPress, true);
     if (lastHovered) lastHovered.classList.remove("pw-picker-hover");
     preview.clear();
     segments.stop();
@@ -293,4 +321,5 @@ export function armPicker(
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("mouseout", onLeave, true);
   window.addEventListener("blur", onBlur);
+  for (const type of PRESSES) window.addEventListener(type, onPress, true);
 }

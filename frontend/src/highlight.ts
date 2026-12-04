@@ -8,6 +8,7 @@
 // not reach them.
 
 import { locateAll, type Located } from "./locators";
+import { outlineParts, PlotMark } from "./plotly-marks";
 import { drawsMap, plotOf } from "./traces";
 import { backgroundOf, boxInSvg, matrixAttr, observedFor, overlays, svgElement, swapClones, unionBox, type Box, type Matrix } from "./overlay";
 
@@ -183,7 +184,7 @@ function highlightWhere(find: () => Located[], settled: (found: Located[]) => bo
       return;
     }
     const onScreen = targets.some((el) => el.getClientRects().length > 0); // something to point at is already drawn
-    if (!onScreen && targets.some(revealTab) && Date.now() - started < GIVE_UP_MS) {
+    if (!onScreen && targets.some((el) => revealTab(el instanceof PlotMark ? el.plot : el)) && Date.now() - started < GIVE_UP_MS) {
       setTimeout(look, TAB_SWITCH_MS); // look again once the tab has opened
       return;
     }
@@ -302,7 +303,7 @@ function markGroups(
 ): () => void {
   const groups = new Map<Element, Located[]>();
   for (const el of elements) {
-    const scope = el instanceof SVGElement ? (plotOf(el) ?? el.ownerSVGElement ?? el) : el;
+    const scope = el instanceof SVGElement ? (plotOf(el) ?? el.ownerSVGElement ?? el) : el instanceof PlotMark ? el.plot : el;
     groups.set(scope, [...(groups.get(scope) ?? []), el]);
   }
   const undos = [...groups].map(([scope, group]) => markSteady(group, scope, relocate(scope), lost(scope)));
@@ -348,7 +349,8 @@ function measure(shapes: SVGElement[], scope: Element, colour?: string): MapPlan
 
 /**
  * Marks `elements` steadily until the returned function is called. On a map (SVG elements) they keep their colour and the rest of
- * the map under `scope` is faded; a table cell or column gets an amber outline and fill; a whole artifact gets the short pulse.
+ * the map under `scope` is faded; a part of a Plotly chart (a legend entry, a bar, a tile, a line) is outlined on the chart (see
+ * plotly-marks.ts); a table cell or column gets an amber outline and fill; a whole artifact gets the short pulse.
  * When Plotly draws the map again, the marked elements are looked for with `relocate`; when they are not there any more the map's
  * mark is undone and `lost` is called (a map is never left faded with nothing marked).
  */
@@ -361,11 +363,13 @@ export function markSteady(
   const undos: (() => void)[] = [];
   const shapes = elements.filter((el): el is SVGElement => el instanceof SVGElement);
   const plan = shapes.length > 0 ? measure(shapes, scope) : null; // read first: the marks below write
+  const parts = elements.filter((el): el is PlotMark => el instanceof PlotMark);
   for (const el of elements) {
-    if (el instanceof SVGElement) continue;
+    if (el instanceof SVGElement || el instanceof PlotMark) continue;
     if (isWhole(el)) pulse(el as HTMLElement);
     else undos.push(markCell(el as HTMLElement));
   }
+  if (parts.length > 0) undos.push(perMap.replace(scope, () => outlineParts(parts[0].plot, parts, lost)));
   if (plan) {
     const again = () => relocate().filter((el): el is SVGElement => el instanceof SVGElement);
     undos.push(perMap.replace(scope, () => markOnMap(plan, shapes, scope, again, lost)));

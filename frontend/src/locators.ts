@@ -2,9 +2,11 @@
 // were recorded when a pick was made, find the element that was pinned. Returns null when it cannot be found with
 // confidence, so the caller falls back to marking the whole artifact instead of pointing at the wrong thing.
 import { cellText, headerName, parseCellDetail, sankeyLinkDetail } from "./resolvers";
+import { isPlotGranularity, partOf, type PlotMark } from "./plotly-marks";
 import { findTrace, traceElements } from "./traces";
 
-export type Located = HTMLElement | SVGElement;
+// A part of a Plotly chart (see plotly-marks.ts) has no element of its own: it is outlined on the chart.
+export type Located = HTMLElement | SVGElement | PlotMark;
 
 // Every element under `root`, looking through shadow roots (marimo tables and Plotly charts render inside them).
 function elementsUnder(root: Element): Element[] {
@@ -73,7 +75,11 @@ export function locateDetail(root: HTMLElement, granularity: string, detail: str
     case "link":
       return locateSankey(all, granularity, detail);
     case "trace":
-      return locateAll(root, granularity, detail)[0] ?? null; // its first link, to scroll to
+    case "series":
+    case "bar":
+    case "tile":
+    case "line":
+      return locateAll(root, granularity, detail)[0] ?? null; // a trace's first link, to scroll to
     default:
       return null;
   }
@@ -86,6 +92,14 @@ export function locateAll(root: HTMLElement, granularity: string, detail: string
   if (granularity === "trace") {
     const trace = findTrace(root, detail);
     return trace ? traceElements(root, trace) : [];
+  }
+  if (isPlotGranularity(granularity)) {
+    // the first chart of the artifact where the part is (a part that is hidden, out of the range or not unique is on none)
+    for (const el of elementsUnder(root)) {
+      const mark = el.classList.contains("js-plotly-plot") ? partOf(el, granularity, detail) : null;
+      if (mark) return [mark];
+    }
+    return [];
   }
   const one = locateDetail(root, granularity, detail);
   return one ? [one] : [];

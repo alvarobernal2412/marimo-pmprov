@@ -5,6 +5,7 @@
 // elements) and returns a refined { granularity, detail } if it recognizes
 // something in that path, or null to let the next resolver (or the
 // artifact's own baked-in granularity/detail) have a turn.
+import { markUnder, partsPlotIn } from "./plotly-marks";
 import { nodeIndexOf, plotOf, segmentsAt, traceAtPoint, type MapTrace, type NodeLayout } from "./traces";
 
 export interface PickDetail {
@@ -183,5 +184,16 @@ registerDetailResolver({
       }
     }
     return null;
+  },
+});
+
+// Plotly charts that are not a Sankey: a legend entry, a bar, a tile of a heatmap or a line of a WebGL trace has no element of its own
+// to pick (the chart's drag layer covers them), so the part under the pointer is found by geometry (see plotly-marks.ts).
+registerDetailResolver({
+  name: "plotly-parts",
+  resolve(path, _clickTarget, event) {
+    const plot = event ? partsPlotIn(path) : null;
+    const mark = plot && event ? markUnder(plot, event) : null;
+    return mark ? { granularity: mark.granularity, detail: mark.detail } : null;
   },
 });
