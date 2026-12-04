@@ -55,6 +55,22 @@ def chart_snapshot(figure, artifact_id: str) -> mo.Html:
     )
 
 
+def now_as(artifact_id: str, new_id: str, name: str, value=None, view: str | None = None) -> mo.Html:
+    """What a chart or table the notebook has changed *without drawing it again* is now, as a hidden element of its own.
+
+    The page still shows the element as `artifact_id`; once this is on the page, picking it (or an annotation waiting for the
+    notebook to record its view) finds it by `artifact_id` and takes `new_id`, `name` and the picture of `value` instead, like
+    `chart_snapshot`. `view` is the view of a Plotly chart (see figure_view.py) the step recorded, "{}" included: the page waits
+    for it to be the view it shows."""
+    snapshot = snapshot_of(value) if value is not None else None
+    recorded = f' data-pw-view-recorded="{html.escape(view, quote=True)}"' if view is not None else ""
+    picture = f' data-pw-snapshot="{html.escape(json.dumps(snapshot), quote=True)}"' if snapshot else ""
+    return mo.Html(
+        f'<span hidden data-pw-now-for="{html.escape(artifact_id, quote=True)}" data-pw-artifact-id="{html.escape(new_id, quote=True)}" '
+        f'data-pw-artifact-name="{html.escape(name, quote=True)}"{recorded}{picture}></span>'
+    )
+
+
 def show(
     element, artifact_id: str, artifact_name: str, value=None, granularity: str = "dataset"
 ) -> mo.Html:
