@@ -680,7 +680,8 @@ def _annotate(marked: Any, words: str | None) -> None:
         for a in marked.layout.annotations or ()
     )
     lift = 30 if subplots else 0
-    marked.update_layout(margin={"t": max((marked.layout.margin.t or 0), (100 if titled else 60) + lift + (20 if subplots else 0))})
+    more_lines = len(re.findall("<br", marked.layout.title.text or ""))  # the title stands in the middle of the margin
+    marked.update_layout(margin={"t": max((marked.layout.margin.t or 0), (100 + 24 * more_lines if titled else 60) + lift + (20 if subplots else 0))})
     marked.add_annotation(
         text=f"<b>Marked:</b> {words}",
         xref="paper", yref="paper", x=0, y=1, yshift=14 + lift, xanchor="left", yanchor="bottom", showarrow=False,
