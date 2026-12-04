@@ -1,5 +1,6 @@
 import base64
 import io
+from datetime import date
 
 import pytest
 
@@ -537,6 +538,76 @@ def test_a_tall_picture_is_drawn_no_higher_than_a_page_holds():
     buffer = io.BytesIO()
     Image.new("RGB", (1400, 1000), "white").save(buffer, format="PNG")
     assert _image(buffer.getvalue(), 480).drawWidth == pytest.approx(432)  # an ordinary picture is as before
+
+
+_CELL_TABLE = pd.DataFrame({
+    "case": [f"c{i}" for i in range(40)], "a = b": ["x"] * 40, "amount": [i * 1000.5 for i in range(40)],
+    **{f"k{i}": [i] * 40 for i in range(12)},
+})
+
+
+@pytest.mark.parametrize("granularity, detail, place", [
+    ("cell", "table row 2, column case = c2", (2, 0)),
+    ("cell", "table row 33, column amount = 33.016,5", (33, 2)),  # as marimo writes it in Spanish
+    ("cell", "table row 3, column a = b = x", (3, 1)),
+    ("cell", "table row 2, column case = c17", None),  # the table was shown in another order
+    ("cell", "table row 2, column amount = 5.002,5", None),
+    ("cell", "table row 40, column case = c2", None),
+    ("cell", "table row 2, column nowhere = c2", None),
+    ("cell", "row 2, column case = c2", None),  # up to 0.17.0: row 2 of the page shown, whichever that was
+    ("column", "k11", (None, 14)),
+    ("column", "nowhere", None),
+    ("dataset", "case", None),
+])
+def test_a_pinned_cell_or_column_is_found_only_when_it_is_certain(granularity, detail, place):
+    from provenance_widget.export_pdf import pinned_in_table
+
+    assert pinned_in_table(_CELL_TABLE, granularity, detail) == place
+    assert pinned_in_table("not a table", granularity, detail) is None
+
+
+@pytest.mark.parametrize("value, shown, same", [
+    (True, "true", True), (True, "false", False), (False, "", False),
+    (float("nan"), "", True), (float("nan"), "NaN", True), (None, "x", False), (pd.NaT, "0", False),
+    (100, "1", False), (100, "100", True), (-5, "5", False), (-5, "-5", True), (-5, "\u22125", True), (0.5, "5", False), (0.5, "0,5", True),
+    (20000, "20.000", True), (20000, "20,000", True), (20000, "20", False), (1234999, "1235", False), (1234.5678, "1.234,57", True),
+    (2.5, "3", False), ("33016.5", "33,016.5", True), ("c1", "1", False), ("", "0", False),
+    (pd.Timestamp("2016-01-01 10:51:15.304", tz="UTC"), "2016-01-01 10:51:15", True), (pd.Timestamp("2016-01-01"), "2016-01-01", True),
+    (pd.Timestamp("2016-01-01 10:51"), "2016-01-01", False), (pd.Timestamp("2016-01-01"), "", False),
+    ("0012", "12", False), (date(2020, 1, 2), "2020-01-02", True), (date(2020, 1, 2), "2020-01-03", False),
+    (pd.Timedelta(days=31, hours=2), "31 days 02:00:00", True), (pd.Timedelta(days=31), "31", False),
+])
+def test_a_pinned_value_is_recognised_as_the_table_shows_it(value, shown, same):
+    from provenance_widget.export_pdf import _same_text
+
+    assert _same_text(value, shown) is same
+
+
+def test_a_table_stored_in_part_keeps_its_types_and_tells_its_whole_size():
+    stored = _CELL_TABLE.head(20).copy()
+    stored.attrs.update(pw_total_rows=1234, pw_total_columns=15)
+    ref = {"artifactId": "s2", "artifactName": "case_log", "granularity": "dataset", "detail": None}
+    rows = collect_rows(TREE, [{"stateId": "s2", "annotation": _annotation("a", "x", "2026-01-01T10:00:00Z", artifacts=[ref])}], [], {}, {})
+    text = text_of(build_pdf(rows, lambda row, ref: stored, compress=False))
+    assert "of 1,234 rows" in text and "float64" in text
+
+
+def _pinned_report(granularity, detail):
+    from provenance_widget.element_snapshot import table_snapshot
+
+    ref = {"artifactId": "s2", "artifactName": "case_log", "granularity": granularity, "detail": detail, "snapshot": table_snapshot(_CELL_TABLE)}
+    rows = collect_rows(TREE, [{"stateId": "s2", "annotation": _annotation("a", "x", "2026-01-01T10:00:00Z", artifacts=[ref])}], [], {}, {})
+    return text_of(build_pdf(rows, lambda row, ref: _CELL_TABLE, compress=False))
+
+
+def test_the_report_draws_the_rows_and_columns_that_hold_the_pinned_cell():
+    near = _pinned_report("cell", "table row 2, column case = c2")
+    assert "first 10 of 40 rows" in near and "the pinned cell is marked" in near
+    far = _pinned_report("cell", "table row 33, column k11 = 11")  # beyond the 20 rows and 12 columns of the snapshot
+    assert "rows 29 to 38 of 40" in far and "c33" in far and "k11" in far and "the pinned cell is marked" in far
+    column = _pinned_report("column", "k11")
+    assert "k11" in column and "the pinned column is marked" in column
+    assert "is marked" not in _pinned_report("cell", "table row 2, column case = c17")
 
 
 def test_a_chart_recorded_as_its_picture_is_drawn_as_a_figure():

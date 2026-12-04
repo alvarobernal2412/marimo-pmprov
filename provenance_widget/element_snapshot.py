@@ -221,8 +221,9 @@ def table_snapshot(data) -> dict | None:
             "kind": "table",
             "columns": [str(c) for c in head.columns],
             "rows": [[_cell(v) for v in row] for row in head.itertuples(index=False, name=None)],
-            "total_rows": int(len(frame)),
-            "total_columns": int(frame.shape[1]),
+            # a notebook that stores the first rows of a table only tells its size in `attrs`
+            "total_rows": int(frame.attrs.get("pw_total_rows") or len(frame)),
+            "total_columns": int(frame.attrs.get("pw_total_columns") or frame.shape[1]),
         }
     except Exception:
         return None

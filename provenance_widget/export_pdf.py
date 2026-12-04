@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape
 
 from . import element_snapshot
 from .element_snapshot import figure_png
-from .report_targets import describe, mark_figure
+from .report_targets import MARK_EDGE, describe, mark_figure
 
 _FONT_DIR = Path(__file__).parent / "fonts"
 _FONT = "PWSans"
@@ -179,7 +179,7 @@ def _format_cell(value: Any) -> str | None:
     if isinstance(value, float):
         return str(int(value)) if value.is_integer() and abs(value) < 1e15 else f"{value:.6g}"
     if hasattr(value, "strftime"):
-        midnight = (value.hour, value.minute, value.second) == (0, 0, 0)
+        midnight = not any(getattr(value, part, 0) for part in ("hour", "minute", "second"))  # a date has no time
         return value.strftime("%Y-%m-%d" if midnight else "%Y-%m-%d %H:%M")
     text = _safe(value)
     return text if len(text) <= _MAX_CELL_CHARS else text[: _MAX_CELL_CHARS - 1] + "..."
@@ -197,23 +197,86 @@ def _looks_numeric(column: Any) -> bool:
     return True
 
 
-def _table(frame: Any, width: float, styles: dict):
+def _numbers_in(shown: str) -> list[tuple[float, float]]:
+    """The numbers the text can stand for, each with how far a rounded one may be off: `1.234` is 1234 in Spanish."""
+    text = re.sub(r"[\s'\u2019]", "", shown).replace("\u2212", "-")
+    found = []
+    for thousands, point in ((",", "."), (".", ",")):
+        number = re.fullmatch(rf"[+-]?(\d+|\d{{1,3}}(\{thousands}\d{{3}})+)(\{point}(?P<part>\d+))?", text)
+        if number:
+            value = float(text.replace(thousands, "").replace(point, "."))
+            found.append((value, 0.5001 * 10 ** -max(len(number["part"] or ""), 2)))
+    return found
+
+
+def _same_text(value: Any, shown: str) -> bool:
+    """Whether a table that shows `value` can show the text `shown`: marimo writes numbers in the reader's language (20000 as
+    "20.000") and rounds them, and may leave out the end of a time (midnight, parts of a second)."""
+    text, shown = " ".join(str(value).split()), shown.strip()
+    if text[:60].rstrip() == shown:
+        return True
+    if _format_cell(value) is None:
+        return shown.lower() in ("", "nan", "nat", "none", "null", "<na>")
+    if text in ("True", "False"):
+        return shown.lower() == text.lower()
+    if hasattr(value, "strftime"):
+        digits, wanted = (re.sub(r"\D", "", part) for part in (text, shown))
+        return len(wanted) >= 8 and digits.startswith(wanted) and (len(wanted) >= 14 or not digits[len(wanted):].strip("0"))
+    if isinstance(value, str) and re.match(r"[+-]?0\d", text):
+        return False  # an identifier such as 0012, not a number
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return any(abs(number - other) <= off for other, off in _numbers_in(shown))
+
+
+def pinned_in_table(frame: Any, granularity: str | None, detail: str | None) -> tuple[int | None, int] | None:
+    """Where the pinned cell (row, column) or column (None, column) is in `frame`, by position; None when it is not certain.
+
+    A cell is recorded as `table row 32, column amount = 30`, the row counted from 0 over all pages. The value must be the one
+    `frame` holds there. The names of all columns are tried: a name can hold any character. `row 2, ...` (up to 0.17.0) counts on
+    the page that was shown, which is not recorded: such a cell is never certain."""
+    if not detail or granularity not in ("cell", "column") or not hasattr(frame, "iloc") or len(getattr(frame, "shape", ())) != 2:
+        return None
+    names = [str(column).strip() for column in frame.columns]
+    if granularity == "column":
+        return (None, names.index(detail)) if names.count(detail) == 1 else None
+    found = re.match(r"table row (\d+), column ", detail)
+    if not found or int(found[1]) >= len(frame):
+        return None
+    row, rest = int(found[1]), detail[found.end():]
+    holders = [
+        index for index, name in enumerate(names)
+        if (rest == name and _same_text(frame.iloc[row, index], ""))  # an empty cell
+        or (rest.startswith(f"{name} = ") and _same_text(frame.iloc[row, index], rest[len(name) + 3:]))
+    ]
+    return (row, holders[0]) if len(holders) == 1 else None
+
+
+def _table(frame: Any, width: float, styles: dict, pinned: tuple[int | None, int] | None = None):
     """The first rows of a DataFrame laid out like a marimo table; returns (flowable, caption detail).
 
     Column name over a small dtype, numbers right-aligned, missing values in
-    grey, light row rules and a rounded outline.
+    grey, light row rules and a rounded outline. With `pinned` (see `pinned_in_table`), the rows and columns drawn are
+    ones that hold it, and it is marked.
     """
     from reportlab.lib import colors
     from reportlab.platypus import Paragraph, Table, TableStyle
 
     total_rows, total_columns = frame.shape
-    # a snapshot of a picked table is text; it reports the size of the table it was taken from
-    from_snapshot = "pw_total_rows" in frame.attrs
-    if from_snapshot:
-        total_rows = frame.attrs.get("pw_total_rows") or total_rows
-        total_columns = frame.attrs.get("pw_total_columns") or total_columns
-    head = frame.head(_MAX_TABLE_ROWS)
-    columns = list(head.columns)[:_MAX_TABLE_COLUMNS]
+    from_snapshot = frame.attrs.get("pw_snapshot", False)  # a snapshot of a picked table is text
+    # a snapshot, and a table of which a notebook stored the first rows only, tell the size of the whole table
+    total_rows = frame.attrs.get("pw_total_rows") or total_rows
+    total_columns = frame.attrs.get("pw_total_columns") or total_columns
+    first, places = 0, list(range(min(frame.shape[1], _MAX_TABLE_COLUMNS)))
+    if pinned:
+        if pinned[0] is not None and pinned[0] >= _MAX_TABLE_ROWS:
+            first = max(0, min(pinned[0] - _MAX_TABLE_ROWS // 2, len(frame) - _MAX_TABLE_ROWS))
+        if pinned[1] not in places:
+            places[-1] = pinned[1]  # beside the first columns, which say what a row is about
+    head = frame.iloc[first : first + _MAX_TABLE_ROWS, places]
+    columns = list(head.columns)
     if from_snapshot:
         numeric = [_looks_numeric(head[c]) for c in columns]
     else:
@@ -248,6 +311,14 @@ def _table(frame: Any, width: float, styles: dict):
         weights.append(min(max(longest, 11), 22))
     total = sum(weights)
     table = Table([header, *body], colWidths=[width * w / total for w in weights], repeatRows=1)
+    marks = []
+    if pinned:
+        x = places.index(pinned[1])
+        top, bottom = (0, -1) if pinned[0] is None else (pinned[0] - first + 1,) * 2  # row 0 is the header
+        marks = [
+            ("BACKGROUND", (x, top), (x, bottom), colors.HexColor("#FEF3C7")),
+            ("BOX", (x, top), (x, bottom), 1.4, colors.HexColor(MARK_EDGE)),
+        ]
     table.setStyle(
         TableStyle(
             [
@@ -255,17 +326,21 @@ def _table(frame: Any, width: float, styles: dict):
                 ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.HexColor("#D1D5DB")),
                 ("LINEBELOW", (0, 1), (-1, -2), 0.4, colors.HexColor(_RULE)),
                 ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D1D5DB")),
-                ("ROUNDEDCORNERS", [3, 3, 3, 3]),
+                ("ROUNDEDCORNERS", [0 if pinned else 3] * 4),  # rounded corners cut a mark off at the edge
                 ("TOPPADDING", (0, 0), (-1, -1), 3),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
                 ("LEFTPADDING", (0, 0), (-1, -1), 5),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 5),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                *marks,
             ]
         )
     )
     table.hAlign = "LEFT"
-    detail = f"first {len(head)} of {total_rows:,} rows"
+    if first:
+        detail = f"rows {first + 1} to {first + len(head)} of {total_rows:,}"
+    else:
+        detail = f"first {len(head)} of {total_rows:,} rows"
     if total_columns > len(columns):
         detail += f", {len(columns)} of {total_columns} columns"
     return table, detail
@@ -298,7 +373,7 @@ def _plain_value(value: Any) -> str:
     return str(value)
 
 
-def render_artifact(obj: Any, width: float, styles: dict):
+def render_artifact(obj: Any, width: float, styles: dict, pinned: tuple[int | None, int] | None = None):
     """(flowable, kind, detail) for a value, kind being 'Table' or 'Figure'. Never raises."""
     from reportlab.platypus import Preformatted
 
@@ -318,7 +393,7 @@ def render_artifact(obj: Any, width: float, styles: dict):
         obj = pd.DataFrame({"name": [str(key).replace("_", " ") for key in obj], "value": [_plain_value(v) for v in obj.values()]})
     if hasattr(obj, "head") and hasattr(obj, "shape") and hasattr(obj, "columns") and len(obj.shape) == 2:
         try:
-            table, detail = _table(obj, width, styles)
+            table, detail = _table(obj, width, styles, pinned)
             return table, "Table", detail
         except Exception:
             pass
@@ -389,6 +464,7 @@ def _snapshot_value(ref: dict):
         import pandas as pd
 
         frame = pd.DataFrame(snapshot.get("rows") or [], columns=snapshot["columns"])
+        frame.attrs["pw_snapshot"] = True
         frame.attrs["pw_total_rows"] = snapshot.get("total_rows")
         frame.attrs["pw_total_columns"] = snapshot.get("total_columns")
         return frame
@@ -659,11 +735,17 @@ def build_pdf(
                 block.append(Paragraph(_para(f"{what[0].upper() + what[1:]} could not be recovered."), styles["field"]))
                 continue
             value, marked = mark_figure(value, ref.get("granularity"), ref.get("detail"))
+            pinned = pinned_in_table(value, ref.get("granularity"), ref.get("detail"))
+            if pinned is None and snapshot is not None and resolve and ref.get("granularity") in ("cell", "column"):
+                # a snapshot holds the first rows and columns of a table only: the step it was drawn by can hold more of them
+                recorded = resolve(row, ref)
+                pinned = pinned_in_table(recorded, ref.get("granularity"), ref.get("detail"))
+                value = recorded if pinned else value
             key = (row.state_id, ref.get("artifactName"), ref.get("granularity"), ref.get("detail"))
             if key in shown:
                 block.append(Paragraph(_para(f"Same as {shown[key]}."), styles["field"]))
                 continue
-            flowable, kind, detail = render_artifact(value, width, styles)
+            flowable, kind, detail = render_artifact(value, width, styles, pinned)
             counters[kind] += 1
             shown[key] = f"{kind} {counters[kind]}"
             label = name[0].upper() + name[1:] if name.startswith("output") else name
@@ -672,7 +754,9 @@ def build_pdf(
                 caption += _para(f" at step {row.step}")
             if detail:
                 caption += _para(f" ({detail})")
-            if marked and detail != NOT_DRAWN:
+            if pinned and kind == "Table":
+                caption += _para(f": the pinned {ref['granularity']} is marked")
+            elif marked and detail != NOT_DRAWN:
                 if ref.get("granularity") in ("node", "link", "trace"):
                     caption += _para(": the pinned element is in colour, the rest is faded")
                 else:
