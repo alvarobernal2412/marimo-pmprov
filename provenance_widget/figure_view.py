@@ -342,7 +342,8 @@ def with_view(figure, view: str):
 def last_view(adapter, step_name: str, figure_state: str) -> str | None:
     """The view the chart `figure_state` was last given in the recorded history, or None: the latest `step_name` step after the
     step that drew the chart, when the chart was not drawn again since (a step of the same kind as the one that drew it, as
-    `kit.last_arrangement` compares). A notebook that is opened again shows the chart as it was left."""
+    `kit.last_arrangement` compares). A notebook that is opened again shows the chart as it was left. Steps are taken in the order
+    they were recorded, whatever their branch: it is for histories without branches."""
     nodes = adapter.get_tree().nodes
     if figure_state not in nodes:
         return None
