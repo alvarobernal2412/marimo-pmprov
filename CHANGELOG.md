@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
 
 ### Added
+- **What a reader does in a Plotly chart can be a recorded step.** `figure_view.FigureViews` reports which legend entries are shown
+  (also after a double-click that isolates one) and the axis ranges after a zoom, without drawing the chart again. `view_of`,
+  `watched_view`, `with_view` and `last_view` record a view, link the chart to its step and apply it again when the notebook is opened.
 - **Parts of a Plotly chart can be anchored, and the PDF marks them.** On a Plotly figure that is not a Sankey, Anchor can pin a legend
   entry (`series A_Pending`), one bar (`bar 2016-03-07 (A_Pending) = 412`), one tile of a heatmap such as a day of a calendar
   (`tile 2016-03-07 = 412`) or one line of a WebGL line chart (`line Application_12`, from the `customdata` of its points). A part is
@@ -12,6 +15,18 @@
   line, and words them (`bar 2016-03-07 of A_Pending, 412`, `day 2016-03-07, 412`, `case Application_12`). A part that is not in the
   picture (its trace is hidden, or it lies outside the zoomed range of a recorded view) marks nothing. The report draws `Scattergl`
   traces as `Scatter`, which a headless Chrome without WebGL can draw.
+- **The PDF marks a pinned cell or column of a table.** The table was drawn from its first row and column, without a mark. It is now
+  drawn with the rows and columns that hold the pinned cell, when the recorded value is found there.
+
+### Changed
+- The picture of a Plotly chart whose vertical legend does not fit its height leaves out the legend entries that are hidden, and is made
+  up to 1000 pixels high. The legend was cut off.
+
+### Fixed
+- A chart built in Visualize that was annotated before the notebook was opened again came out as the bytes of its picture in the PDF.
+- The row of a pinned cell was its position on the page the table showed. It is now counted over all pages of the table and recorded
+  as `table row 32, column amount = 30`. Cells recorded as `row 2, ...` by earlier versions are still found on the page that is shown,
+  and the PDF does not mark them: their page is not known.
 
 ## 0.17.0
 
