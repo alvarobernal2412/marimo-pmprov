@@ -86,6 +86,75 @@ def _plotly_png(obj: Any, scale: float) -> bytes:
     return done["png"]
 
 
+def _without_webgl(figure: Any) -> Any:
+    """A copy of a Plotly figure with its `Scattergl` traces as `Scatter` (a headless Chrome may have no WebGL to draw them with);
+    the figure itself when it has none, or when the copy cannot be made."""
+    try:
+        if not any(getattr(trace, "type", "") == "scattergl" for trace in getattr(figure, "data", ()) or ()):
+            return figure
+        import plotly.graph_objects as go
+
+        parts = figure.to_dict()
+        for trace in parts["data"]:
+            if trace.get("type") == "scattergl":
+                trace["type"] = "scatter"
+        return go.Figure(parts)
+    except Exception:
+        return figure
+
+
+_LEGEND_ENTRY = 20  # pixels a legend entry takes
+_MAX_PICTURE_HEIGHT = 1000
+_NO_ENTRY = ("heatmap", "sankey")
+
+
+def _hidden(trace: Any) -> bool:
+    return trace.visible in (False, "legendonly")
+
+
+def _fit_legend(figure: Any) -> Any:
+    """The figure for its picture: when a vertical legend does not fit the height (Plotly cuts it off, and the part of it that shows
+    which entry is on can be the part that is cut), its hidden entries are left out, and if it still does not fit the picture is made
+    higher, up to 1000 pixels. A figure whose legend fits is returned as it is; the caller's figure is never changed."""
+    try:
+        layout = figure.layout
+        if layout.showlegend is False or (layout.legend.orientation or "v") == "h":
+            return figure
+        entries = [
+            i for i, t in enumerate(figure.data)
+            if getattr(t, "name", None) not in (None, "") and t.showlegend is not False and t.type not in _NO_ENTRY
+        ]
+        if not entries:
+            return figure
+        top = 100 if layout.margin.t is None else layout.margin.t
+        bottom = 80 if layout.margin.b is None else layout.margin.b
+        # a range slider takes about 16 % of the height off the plot, and the legend is cut at the bottom of the plot
+        share = 0.84 if any(getattr(getattr(layout[axis], "rangeslider", None), "visible", None) for axis in layout if axis.startswith("xaxis")) else 1.0
+        title = 24 if getattr(layout.legend.title, "text", None) else 0
+        height = layout.height or 500
+        spare = top + bottom + title + 10
+
+        def fits(count: int, tall: float) -> bool:
+            return count * _LEGEND_ENTRY + spare <= tall * share
+
+        if fits(len(entries), height):
+            return figure
+        import plotly.graph_objects as go
+
+        copy = go.Figure(figure)
+        for index in entries:
+            if _hidden(figure.data[index]):
+                copy.data[index].showlegend = False
+        kept = [index for index in entries if not _hidden(figure.data[index])]
+        if kept:
+            copy.update_layout(showlegend=True)  # a single shown trace gets no legend by default
+        if not fits(len(kept), height):
+            copy.update_layout(height=int(max(height, min(_MAX_PICTURE_HEIGHT, (len(kept) * _LEGEND_ENTRY + spare) / share))))
+        return copy
+    except Exception:
+        return figure
+
+
 def figure_png(obj: Any, dpi: int = 200, scale: float = 2, install_browser: bool = False) -> bytes | None:
     """PNG bytes for a matplotlib, Altair, Plotly or PIL figure, else None (`last_problem` says why, when it is known).
 
@@ -104,11 +173,12 @@ def figure_png(obj: Any, dpi: int = 200, scale: float = 2, install_browser: bool
 
             return vl_convert.vegalite_to_png(obj.to_dict(), scale=scale)
         if module.startswith("plotly"):
+            drawn = _fit_legend(_without_webgl(obj))
             try:
-                return _plotly_png(obj, scale)
+                return _plotly_png(drawn, scale)
             except RuntimeError as problem:
                 if install_browser and "Chrome" in str(problem) and _fetch_browser():
-                    return _plotly_png(obj, scale)
+                    return _plotly_png(drawn, scale)
                 raise
         if module.startswith("PIL"):
             buffer = io.BytesIO()

@@ -436,3 +436,104 @@ def test_picking_never_downloads_the_browser(no_chrome):
     from provenance_widget.element_snapshot import figure_png
 
     assert figure_png(_NeedsChrome(), dpi=110, scale=1.5) is None and no_chrome == []
+
+
+# --- marks on the parts of a Plotly chart -----------------------------------------------------------------------------------------
+
+
+def _four_kinds():
+    """(figure, the pins one annotation each) for the four kinds of part, with made-up data."""
+    import plotly.graph_objects as go
+
+    days = ["2016-03-07", "2016-03-08", "2016-03-09"]
+    figure = go.Figure(
+        [
+            go.Bar(name="A_Pending", x=days, y=[412, 5, 7], marker={"color": "#1f77b4"}),
+            go.Bar(name="A_Accepted", x=days, y=[3, 9, 1], marker={"color": "#ff7f0e"}),
+        ],
+        layout={"barmode": "stack", "title": "arrivals"},
+    )
+    figure.add_trace(
+        go.Heatmap(
+            z=[[1, 2], [3, 4]], x=["Mon", "Tue"], y=["W1", "W2"], xaxis="x2", yaxis="y2", showscale=False,
+            customdata=[[["2016-03-07", 412], ["2016-03-08", 5]], [["2016-03-14", 7], ["2016-03-15", 9]]],
+        )
+    )
+    figure.add_trace(
+        go.Scattergl(
+            x=[1, 2, 3, None, 1, 2, 3], y=[1, 2, 1, None, 5, 4, 5], mode="lines", xaxis="x3", yaxis="y3", showlegend=False,
+            customdata=["Application_12"] * 3 + [None] + ["Application_13"] * 3,
+        )
+    )
+    figure.update_layout(
+        xaxis={"domain": [0, 0.3]}, xaxis2={"domain": [0.38, 0.62], "anchor": "y2"}, yaxis2={"anchor": "x2"},
+        xaxis3={"domain": [0.7, 1], "anchor": "y3"}, yaxis3={"anchor": "x3"},
+    )
+    pins = [
+        ("series", "A_Pending"),
+        ("bar", "2016-03-07 (A_Pending) = 412"),
+        ("tile", "2016-03-08 = 5"),
+        ("line", "Application_13"),
+    ]
+    return figure, pins
+
+
+def test_a_pdf_marks_the_pinned_part_of_each_kind_of_chart(tmp_path):
+    pytest.importorskip("kaleido")  # the pictures are drawn by kaleido, which needs Chrome
+    figure, pins = _four_kinds()
+    before = figure.to_json()
+    annotations = [
+        {"stateId": "s2", "annotation": _annotation(f"a{i}", f"pin {kind}", f"2026-01-01T10:0{i}:00Z",
+                                                    artifacts=[{"artifactId": "s2", "artifactName": "chart", "granularity": kind, "detail": detail}])}
+        for i, (kind, detail) in enumerate(pins)
+    ]
+    rows = collect_rows(TREE, annotations, [], {}, {})
+    pdf = build_pdf(rows, lambda row, ref: figure, compress=False)
+    text = text_of(pdf)
+    assert figure.to_json() == before
+    for number in range(1, 5):
+        assert f"Figure {number}. chart at step 2" in text
+    assert text.count("the pinned element is marked") == 4
+    assert "series A_Pending" in text and "bar 2016-03-07 of A_Pending, 412" in text
+    assert "day 2016-03-08, 5" in text and "case Application_13" in text
+    assert pdf.count(b"/Subtype /Image") >= 4
+    (tmp_path / "four.pdf").write_bytes(pdf)
+
+
+def test_a_part_that_is_not_in_the_figure_falls_back_to_the_whole_chart():
+    figure, _ = _four_kinds()
+    ref = {"artifactId": "s2", "artifactName": "chart", "granularity": "bar", "detail": "2016-03-07 (A_Pending) = 999"}
+    rows = collect_rows(TREE, [{"stateId": "s2", "annotation": _annotation("a", "x", "2026-01-01T10:00:00Z", artifacts=[ref])}], [], {}, {})
+    text = text_of(build_pdf(rows, lambda row, ref: figure, compress=False))
+    assert "Figure 1. chart at step 2" in text and "the pinned element is marked" not in text
+
+
+def test_a_webgl_trace_is_drawn_as_a_plain_scatter_and_the_callers_figure_is_left_alone(monkeypatch):
+    import plotly.graph_objects as go
+
+    from provenance_widget import element_snapshot
+
+    drawn = []
+    monkeypatch.setattr(element_snapshot, "_plotly_png", lambda obj, scale: drawn.append(obj) or b"png")
+    figure = go.Figure([go.Scattergl(x=[1, 2], y=[1, 2]), go.Bar(x=[1], y=[1])])
+    assert element_snapshot.figure_png(figure) == b"png"
+    assert [trace.type for trace in drawn[0].data] == ["scatter", "bar"]
+    assert [trace.type for trace in figure.data] == ["scattergl", "bar"]
+    plain = go.Figure(go.Bar(x=[1], y=[1]))
+    element_snapshot.figure_png(plain)
+    assert drawn[1] is plain
+
+
+def test_a_tall_picture_is_drawn_no_higher_than_a_page_holds():
+    from PIL import Image
+
+    from provenance_widget.export_pdf import _MAX_IMAGE_HEIGHT, _image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (1400, 2000), "white").save(buffer, format="PNG")
+    flowable = _image(buffer.getvalue(), 480)
+    assert flowable.drawHeight <= _MAX_IMAGE_HEIGHT + 0.01
+    assert abs(flowable.drawWidth / flowable.drawHeight - 0.7) < 0.01
+    buffer = io.BytesIO()
+    Image.new("RGB", (1400, 1000), "white").save(buffer, format="PNG")
+    assert _image(buffer.getvalue(), 480).drawWidth == pytest.approx(432)  # an ordinary picture is as before

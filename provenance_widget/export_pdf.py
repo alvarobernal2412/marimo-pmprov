@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape
 
 from . import element_snapshot
 from .element_snapshot import figure_png
-from .report_targets import describe, mark_sankey
+from .report_targets import describe, mark_figure
 
 _FONT_DIR = Path(__file__).parent / "fonts"
 _FONT = "PWSans"
@@ -156,12 +156,16 @@ def _clip(value: Any, limit: int = 48) -> str:
 # --- artifact rendering -------------------------------------------------
 
 
+_MAX_IMAGE_HEIGHT = 560.0  # points
+
+
 def _image(png: bytes, width: float):
     from reportlab.lib.utils import ImageReader
     from reportlab.platypus import Image
 
     pixel_w, pixel_h = ImageReader(io.BytesIO(png)).getSize()
     drawn_w = min(width * 0.9, pixel_w * 0.5)  # small images stay small, large ones fit the column
+    drawn_w = min(drawn_w, _MAX_IMAGE_HEIGHT * pixel_w / pixel_h)  # a tall picture (a long legend) must fit a page with its caption
     return Image(io.BytesIO(png), width=drawn_w, height=drawn_w * pixel_h / pixel_w, hAlign="LEFT")
 
 
@@ -654,7 +658,7 @@ def build_pdf(
                 what = name if name.startswith("output of") else f"The output {name}"
                 block.append(Paragraph(_para(f"{what[0].upper() + what[1:]} could not be recovered."), styles["field"]))
                 continue
-            value, marked = mark_sankey(value, ref.get("granularity"), ref.get("detail"))
+            value, marked = mark_figure(value, ref.get("granularity"), ref.get("detail"))
             key = (row.state_id, ref.get("artifactName"), ref.get("granularity"), ref.get("detail"))
             if key in shown:
                 block.append(Paragraph(_para(f"Same as {shown[key]}."), styles["field"]))
@@ -669,7 +673,10 @@ def build_pdf(
             if detail:
                 caption += _para(f" ({detail})")
             if marked and detail != NOT_DRAWN:
-                caption += _para(": the pinned element is in colour, the rest is faded")
+                if ref.get("granularity") in ("node", "link", "trace"):
+                    caption += _para(": the pinned element is in colour, the rest is faded")
+                else:
+                    caption += _para(": the pinned element is marked")
             block += [Spacer(1, 6), KeepTogether([flowable, Paragraph(caption, styles["caption"])])]
         block.append(HRFlowable(width="100%", thickness=0.4, color=_RULE, spaceBefore=4))
         # start an entry on a fresh page rather than strand its heading above a table or chart
