@@ -1,7 +1,7 @@
 // The reverse of the detail resolvers (resolvers.ts): given the artifact's element and the granularity and detail that
 // were recorded when a pick was made, find the element that was pinned. Returns null when it cannot be found with
 // confidence, so the caller falls back to marking the whole artifact instead of pointing at the wrong thing.
-import { cellText, headerName, parseCellDetail, sankeyLinkDetail } from "./resolvers";
+import { cellText, firstRowOfPage, headerName, parseCellDetail, sankeyLinkDetail } from "./resolvers";
 import { isPlotGranularity, partOf, type PlotMark } from "./plotly-marks";
 import { findTrace, traceElements } from "./traces";
 
@@ -38,12 +38,14 @@ function locateCell(all: Element[], detail: string): Located | null {
     if (col < 0) return null;
   }
   const cellOf = (row: Element | undefined) => (col >= 0 ? row?.children[col] : row) as HTMLElement | undefined;
-  if (ref.value === null) return cellOf(rows[ref.row]) ?? null;
+  const firstRow = ref.onPage ? 0 : firstRowOfPage(table);
+  const recorded = firstRow === null ? undefined : rows[ref.row - firstRow];
+  if (ref.value === null) return cellOf(recorded) ?? null;
   const matches = (row: Element | undefined) => {
     const cell = cellOf(row);
     return cell !== undefined && cellText(cell) === ref.value;
   };
-  if (matches(rows[ref.row])) return cellOf(rows[ref.row]) ?? null;
+  if (matches(recorded)) return cellOf(recorded) ?? null;
   const holders = rows.filter((row) => matches(row));
   return holders.length === 1 ? (cellOf(holders[0]) ?? null) : null;
 }

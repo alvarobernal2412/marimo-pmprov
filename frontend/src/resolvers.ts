@@ -50,30 +50,48 @@ export function headerName(cell: Element | null | undefined): string | null {
   return cell.textContent?.trim() ?? null;
 }
 
-// A cell is recorded as "row 2, column amount = 30". The row number is a position in what the table shows at pick
-// time, so the value is recorded too: on replay it tells whether that position still holds the same cell (the table
-// may have been sorted, filtered or paged differently), and lets the cell be found elsewhere when it moved.
+// A cell is recorded as "table row 32, column amount = 30". The row number is a position in what the table shows at pick
+// time, counted from 0 over all its pages, so the value is recorded too: on replay it tells whether that position still
+// holds the same cell (the table may have been sorted or filtered differently), and lets the cell be found elsewhere when
+// it moved. "row 2, ..." counts on the page shown only: all cells up to 0.17.0, and one whose page cannot be read.
 const MAX_CELL_TEXT = 60;
 
 export function cellText(cell: Element): string {
   return (cell.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_CELL_TEXT);
 }
 
-export function cellDetail(row: number, column: string | null, value: string): string {
-  const where = column ? `row ${row}, column ${column}` : `row ${row}`;
+export function cellDetail(row: number, column: string | null, value: string, firstRow: number | null): string {
+  const place = firstRow === null ? `row ${row}` : `table row ${firstRow + row}`;
+  const where = column ? `${place}, column ${column}` : place;
   return value ? `${where} = ${value}` : where;
+}
+
+// The position of the first row on the page a marimo table shows: its body holds the rows of one page only. 0 for a table
+// without pages, null when the page cannot be read (the markup of the pager is marimo's own).
+export function firstRowOfPage(table: Element): number | null {
+  const root = table.getRootNode() as ShadowRoot;
+  if (!root.host) return 0; // a marimo table and its pager have a shadow root of their own
+  const shown = root.querySelector('[data-testid="page-select"]');
+  if (!shown) return root.querySelector('[data-testid="next-page-button"]') ? null : 0;
+  const page = Number(shown.textContent?.replace(/\D/g, ""));
+  if (page === 1) return 0;
+  const size = Array.from(root.querySelectorAll("button"))
+    .map((button) => /^\s*(\d+) \/ page\s*$/.exec(button.textContent ?? ""))
+    .find((found) => found !== null);
+  return page > 1 && size ? (page - 1) * Number(size[1]) : null;
 }
 
 export interface CellRef {
   row: number;
+  onPage: boolean; // whether the row is counted on the page that was shown, not over all pages
   column: string | null;
   value: string | null; // null in details recorded before the value was kept
 }
 
 export function parseCellDetail(detail: string): CellRef | null {
-  const m = /^row (\d+)(?:, column (.*?))?(?: = ([\s\S]*))?$/.exec(detail);
+  const m = /^(table )?row (\d+)(?:, column (.*?))?(?: = ([\s\S]*))?$/.exec(detail);
   if (!m) return null;
-  return { row: Number(m[1]), column: m[2] ?? null, value: m[3] ?? null };
+  return { row: Number(m[2]), onPage: !m[1], column: m[3] ?? null, value: m[4] ?? null };
 }
 
 // Built in: plain HTML tables (mo.ui.table renders one inside its shadow
@@ -93,7 +111,8 @@ registerDetailResolver({
       }
       const tbody = tr?.parentElement;
       const rowIndex = tr && tbody ? Array.from(tbody.children).indexOf(tr) : -1;
-      return { granularity: "cell", detail: cellDetail(rowIndex, columnName, cellText(td)) };
+      const firstRow = table && rowIndex >= 0 ? firstRowOfPage(table) : null;
+      return { granularity: "cell", detail: cellDetail(rowIndex, columnName, cellText(td), firstRow) };
     }
 
     const th = clickTarget.closest("th");
