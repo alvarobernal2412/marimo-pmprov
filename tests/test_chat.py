@@ -1,5 +1,6 @@
 """The chat drawer's kernel side: a provider plugged into ProvenancePanel(chat=...)."""
 
+import base64
 import threading
 import time
 
@@ -7,7 +8,7 @@ from provenance_widget.interfaces import EmptyProvenanceSource
 from provenance_widget.mock_source import MockProvenanceSource
 from provenance_widget.widget import ProvenancePanel
 
-CHAT_TRAITS = ("chat_items", "chat_live", "chat_status", "chat_config", "chat_request", "unlocked_cells", "cell_edits")
+CHAT_TRAITS = ("chat_items", "chat_live", "chat_status", "chat_config", "chat_request", "unlocked_cells", "cell_edits", "chat_framing")
 
 
 class FakeProvider:
@@ -387,3 +388,213 @@ def test_reviewers_cannot_keep_or_undo_edits():
     panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider, mode="reviewer")
     panel.widget.chat_request = {"id": "u1", "kind": "edit_undo", "cell_id": "c1"}
     assert provider.of("undo_edit") == []
+
+
+class Framing(FakeProvider):
+    def set_framing(self, question, assumptions):
+        self.calls.append(("set_framing", question, assumptions))
+
+    def add_context_file(self, name, data):
+        self.calls.append(("add_context_file", name, data))
+
+    def remove_context_file(self, name):
+        self.calls.append(("remove_context_file", name))
+
+    def new_conversation(self):
+        self.calls.append(("new_conversation",))
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def test_the_framing_is_stored_cleaned_and_pushed():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    assert panel.widget.chat_framing == {}
+    files = [{"name": "a.md", "kind": "md", "size": 3, "sha256": "x", "text_chars": 3}]
+    panel.chat_set_framing({"question": "Why?", "assumptions": 7, "files": files + ["junk"], "extra": 1})
+    assert panel.widget.chat_framing == {"question": "Why?", "assumptions": "", "files": files}
+    files[0]["name"] = "changed"
+    assert panel.widget.chat_framing["files"][0]["name"] == "a.md"
+    panel.chat_set_framing(None)
+    assert panel.widget.chat_framing == {"question": "", "assumptions": "", "files": []}
+
+
+def test_framing_requests_reach_the_provider_once_and_files_arrive_as_bytes():
+    provider = Framing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    requests = [
+        {"id": "f1", "kind": "framing", "question": "Q", "assumptions": "A"},
+        {"id": "f2", "kind": "context_add", "name": "notes.MD", "data": _b64(b"# hello")},
+        {"id": "f3", "kind": "context_remove", "name": "notes.MD"},
+        {"id": "f4", "kind": "new_conversation"},
+    ]
+    for request in requests:
+        panel.widget.chat_request = request
+        panel.widget.chat_request = {"id": "other", "kind": "bogus"}
+        panel.widget.chat_request = request
+    assert provider.calls[1:] == [
+        ("set_framing", "Q", "A"), ("add_context_file", "notes.md", b"# hello"), ("remove_context_file", "notes.md"), ("new_conversation",),
+    ]
+
+
+def test_context_files_with_a_wrong_extension_bad_data_or_too_large_are_refused():
+    provider = Framing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    too_big = _b64(b"x" * (10 * 1024 * 1024 + 1))
+    exactly = _b64(b"x" * (10 * 1024 * 1024))
+    for n, request in enumerate([
+        {"kind": "context_add", "name": "sheet.xlsx", "data": _b64(b"x")},
+        {"kind": "context_add", "name": "noext", "data": _b64(b"x")},
+        {"kind": "context_add", "name": "a.txt", "data": "***not base64***"},
+        {"kind": "context_add", "name": "a.txt", "data": 5},
+        {"kind": "context_add", "name": 5, "data": _b64(b"x")},
+        {"kind": "context_add", "name": "a.pdf", "data": too_big},
+        {"kind": "framing", "question": 1, "assumptions": "a"},
+        {"kind": "context_remove", "name": ""},
+    ]):
+        panel.widget.chat_request = {"id": f"r{n}", **request}
+    assert provider.calls == [("attach",)]
+    assert panel.widget.chat_status["status"] == "idle"
+    panel.widget.chat_request = {"id": "ok", "kind": "context_add", "name": "big.pdf", "data": exactly}
+    assert len(provider.of("add_context_file")[0][2]) == 10 * 1024 * 1024
+
+
+def test_framing_requests_to_a_provider_without_the_methods_are_harmless():
+    provider = FakeProvider()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    for n, request in enumerate([
+        {"kind": "framing", "question": "Q", "assumptions": "A"}, {"kind": "context_add", "name": "a.txt", "data": _b64(b"x")},
+        {"kind": "context_remove", "name": "a.txt"}, {"kind": "new_conversation"},
+    ]):
+        panel.widget.chat_request = {"id": f"r{n}", **request}
+    assert provider.calls == [("attach",)]
+    assert panel.widget.chat_status["status"] == "idle"
+
+
+def test_a_provider_that_fails_on_a_framing_request_does_not_break_the_panel():
+    class Broken(Framing):
+        def add_context_file(self, name, data):
+            raise RuntimeError("secret detail")
+
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=Broken())
+    panel.widget.chat_request = {"id": "r1", "kind": "context_add", "name": "a.txt", "data": _b64(b"x")}
+    assert panel.widget.chat_status["status"] == "error"
+    assert "secret detail" not in panel.widget.chat_status["note"]
+
+
+def test_a_new_conversation_is_refused_while_the_agent_works_and_reviewers_cannot_frame():
+    provider = Framing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.chat_status("working")
+    panel.widget.chat_request = {"id": "n1", "kind": "new_conversation"}
+    assert provider.of("new_conversation") == []
+    panel.chat_status("idle")
+    panel.widget.chat_request = {"id": "n2", "kind": "new_conversation"}
+    assert provider.of("new_conversation") == [("new_conversation",)]
+
+    reviewer_provider = Framing()
+    reviewer = ProvenancePanel(source=MockProvenanceSource(), chat=reviewer_provider, mode="reviewer")
+    reviewer.widget.chat_request = {"id": "f1", "kind": "framing", "question": "Q", "assumptions": "A"}
+    reviewer.widget.chat_request = {"id": "n1", "kind": "new_conversation"}
+    assert reviewer_provider.calls == [("attach",)]
+
+
+class Planning(FakeProvider):
+    def set_plan_first(self, on):
+        self.calls.append(("set_plan_first", on))
+
+    def approve_plan(self, item_id):
+        self.calls.append(("approve_plan", item_id))
+
+
+class Confirming(FakeProvider):
+    def note_confirmed(self, annotation_id):
+        self.calls.append(("note_confirmed", annotation_id))
+
+
+class ConfirmingSource(RecordingSource):
+    def __init__(self, result=True):
+        super().__init__()
+        self.confirmed: list[str] = []
+        self.result = result
+
+    def confirm_annotation(self, annotation_id):
+        self.confirmed.append(annotation_id)
+        return self.result
+
+
+AGENT = {"agent_id": "ai-1", "agent_type": "ai", "display_name": "claude"}
+
+
+def _panel_with_an_agent_note(source, provider):
+    panel = ProvenancePanel(source=source, chat=provider)
+    panel.widget.tree = {
+        "rootId": "s1",
+        "nodes": {"s1": {"stateId": "s1", "annotations": [
+            {"annotationId": "n1", "title": "t", "note": "agent text", "tags": [], "artifacts": [], "author": AGENT},
+            {"annotationId": "h1", "title": "t", "note": "mine", "tags": [], "artifacts": [], "author": {"agent_type": "human"}},
+        ]}},
+    }
+    panel.chat_set_items([item("i1", "agent text", "note", annotation_id="n1"), item("i2", "tail")])
+    return panel
+
+
+SAFE_NAMES = [
+    ("../x.md", "x.md"),
+    ("C:\x5ca\x5cb\x5cInforme final.PDF", "Informe final.pdf"),
+    ("r\u00e9sum\u00e9 \u00f1.md", "r\u00e9sum\u00e9 \u00f1.md"),
+    ("re\u0301sume\u0301.md", "r\u00e9sum\u00e9.md"),  # NFD in, NFC out
+    (".md", "file.md"),
+    ("Data dictionary (v2).md", "Data dictionary (v2).md"),
+    ("a/b:c*?.txt", "b_c_.txt"),
+    ("x   y___z.txt", "x y_z.txt"),
+    ("..  .hidden.markdown", "hidden.markdown"),
+    ("a" * 300 + ".md", "a" * 97 + ".md"),
+    ("notes.exe", None),
+    ("noext", None),
+    ("archive.txt.exe", None),
+    ("", None),
+]
+
+
+def test_safe_file_name_follows_the_table_and_is_idempotent():
+    from provenance_widget.chat_context import safe_file_name
+
+    for given, wanted in SAFE_NAMES:
+        assert safe_file_name(given) == wanted, given
+        if wanted is not None:
+            assert safe_file_name(wanted) == wanted
+    assert safe_file_name(5) is None
+
+
+def test_the_provider_gets_the_reduced_name():
+    provider = Framing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.widget.chat_request = {"id": "a", "kind": "context_add", "name": "..\x5c..\x5cInforme final.PDF", "data": _b64(b"x")}
+    assert provider.of("add_context_file") == [("add_context_file", "Informe final.pdf", b"x")]
+    panel.widget.chat_request = {"id": "r", "kind": "context_remove", "name": "../Informe final.pdf"}
+    assert provider.of("remove_context_file") == [("remove_context_file", "Informe final.pdf")]
+
+
+def test_at_most_ten_files_are_accepted_but_a_listed_name_may_be_replaced():
+    provider = Framing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.chat_set_framing({"files": [{"name": f"f{n}.md", "kind": "md", "size": 1} for n in range(10)]})
+    panel.widget.chat_request = {"id": "a", "kind": "context_add", "name": "eleven.md", "data": _b64(b"x")}
+    assert provider.of("add_context_file") == []
+    panel.widget.chat_request = {"id": "b", "kind": "context_add", "name": "f3.md", "data": _b64(b"y")}
+    assert provider.of("add_context_file") == [("add_context_file", "f3.md", b"y")]
+
+
+def test_the_framing_cannot_change_while_the_agent_works():
+    provider = Framing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.chat_status("working")
+    for n, request in enumerate([
+        {"kind": "framing", "question": "Q", "assumptions": "A"}, {"kind": "context_add", "name": "a.txt", "data": _b64(b"x")},
+        {"kind": "context_remove", "name": "a.txt"},
+    ]):
+        panel.widget.chat_request = {"id": f"w{n}", **request}
+    assert provider.calls == [("attach",)]
+

@@ -39,6 +39,16 @@
   annotation's tags as they are when the dict has no `tags` key; with the key, as before, the tags are replaced.
 - `PmprovAdapter.invalidate_annotations()` drops what the adapter has read of the annotations, so an annotation written straight through the
   tracker (by an agent, say) shows up on the next read.
+- **The analyst can frame a conversation.** The empty chat shows a "Before you start" card with a Question field, an Assumptions field and
+  Attach files (also by dropping files on the card); once a message is sent it folds into a Context chip under the composer that opens the
+  same form. Files are `.txt`, `.md`, `.markdown` or `.pdf`, at most 10 files of 10 MB each (checked in the browser and again in the panel);
+  each shows as "adding…" until the provider's framing lists it, and has a Remove button. The header has a New conversation button with a
+  one-step confirmation, refused while the agent works. Panel side: the `chat_framing` trait, `panel.chat_set_framing(framing)`, the
+  request kinds `framing`, `context_add` (base64 in the browser, bytes for the provider), `context_remove` and `new_conversation`, and the
+  optional provider methods `set_framing(question, assumptions)`, `add_context_file(name, data)`, `remove_context_file(name)` and
+  `new_conversation()`; a provider without them is simply not asked, and a reviewer cannot use them. File names are reduced by one rule (the part after the last slash,
+  letters, digits, spaces, `.`, `_`, `-`, `(` and `)` only, at most 100 characters, a known lower-case extension) before the browser sends a file and
+  again in the panel, which also refuses an eleventh file and any change while the agent works. Both texts of the framing always go in one request, and the provider's echo never overwrites a field that has the focus or holds text not sent yet. A file row also says "reading…" while the provider extracts the text of a PDF (`text_chars` null), "long file, only the first part is readable" (`truncated`) and "no text could be read".
 
 ### Changed
 - **The Annotations tab and the PDF hold only the annotations of people.** Annotations of an AI agent are left out of the list, its count and

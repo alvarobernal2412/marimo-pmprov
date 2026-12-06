@@ -3,13 +3,17 @@
 // the drawer is rebuilt from the traits then, and only the unsent text is kept outside them. The logic that needs no DOM is in
 // chat-items.ts and lock-set.ts (tested); this file builds and patches nodes. Text of the agent, of tools and of the analyst is only
 // ever put in with textContent or text nodes, never as markup.
+import { autoGrow, button, div, icon, ICONS, iconButton, renderMarkdown } from "./chat-dom";
+import { chatRequests, sendChatRequest } from "./chat-requests";
+import { contextChipLabel, isFramingEmpty, readFraming } from "./chat-framing";
+import { createFramingForm, FRAMING_STYLES, type FramingForm } from "./chat-framing-view";
 import { startCellEdits, type CellEdit, type CellEditMarks } from "./cell-edits";
 import { startCellLocks, type CellLocks } from "./cell-locks";
 import { baseSet, cellPhrase, clean, isUnlocked, knownCells, lockAll, settlePending, toggleCell, unlockAll, type PendingLocks } from "./lock-set";
 import {
   ALL_LOCKED_EXPLANATION, canSend, followBottom, foldItems, foldSummary, itemSignature, lockSummary, mergeLive, modelLabel, newRequestId,
-  parseMarkdown, pendingIndicator, pickRoomTarget, shouldStartOpen, statusLabel, stepMark, storageKey,
-  type ChatConfig, type ChatItem, type ChatLive, type Entry, type Inline, type StepGroup,
+  pendingIndicator, pickRoomTarget, shouldStartOpen, statusLabel, stepMark, storageKey,
+  type ChatConfig, type ChatItem, type ChatLive, type Entry, type StepGroup,
 } from "./chat-items";
 
 interface ChatModel {
@@ -47,6 +51,8 @@ svg { display: block; flex: 0 0 auto; }
 .handle:hover { color: var(--fg); }
 .head { display: flex; align-items: center; gap: 8px; padding: 12px 8px 8px 16px; flex: 0 0 auto; }
 .title { flex: 1 1 auto; font-weight: 600; }
+.head-confirm { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.head-confirm span { flex: 1 1 auto; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px;
   background: transparent; color: var(--muted); cursor: pointer; }
 .icon-btn:hover { background: var(--surface); color: var(--fg); }
@@ -57,8 +63,10 @@ svg { display: block; flex: 0 0 auto; }
 .text-btn:disabled { opacity: 0.45; cursor: default; }
 .main { position: relative; flex: 1 1 auto; min-height: 0; }
 .list { height: 100%; box-sizing: border-box; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 16px; }
-.empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-  padding: 0 32px; text-align: center; pointer-events: none; }
+.empty { position: absolute; inset: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 16px; overflow-y: auto; text-align: center; }
+.empty > :first-child { margin-top: auto; }
+.empty > :last-child { margin-bottom: auto; }
 .empty-title { font-size: 16px; font-weight: 600; }
 .empty-note { font-size: 13px; color: var(--muted); }
 .msg { min-width: 0; overflow-wrap: anywhere; }
@@ -135,6 +143,7 @@ pre { margin: 0; padding: 4px 12px 12px; overflow-x: auto; font: 13px/1.5 ui-mon
   background: transparent; text-align: left; cursor: pointer; }
 .option:hover { background: var(--surface); }
 .option[aria-pressed="true"] { font-weight: 600; }
+.pop-context { max-height: 60vh; overflow-y: auto; }
 .checklist { margin-top: 8px; max-height: 160px; overflow-y: auto; }
 .checklist label { display: flex; align-items: center; gap: 8px; padding: 4px 0; overflow-wrap: anywhere; }
 .checklist input:disabled { opacity: 0.55; }
@@ -156,6 +165,7 @@ interface Drawer {
   status(): void;
   config(): void;
   edits(): void;
+  framing(): void;
   destroy(): void;
 }
 
@@ -168,68 +178,6 @@ let draft = "";
 // group id, so new steps do not close them) and steps whose raw call and result are shown
 const openGroups = new Set<string>();
 const openDetails = new Set<string>();
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function div(className: string, tag = "div"): HTMLElement {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  return node;
-}
-
-function button(label: string, className: string, onClick: () => void): HTMLButtonElement {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = className;
-  b.textContent = label;
-  b.addEventListener("click", onClick);
-  return b;
-}
-
-// A 16 px line icon from SVG path data (or a filled square for Stop)
-function icon(paths: string[], size = 16, filled = false): SVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("fill", filled ? "currentColor" : "none");
-  svg.setAttribute("stroke", filled ? "none" : "currentColor");
-  svg.setAttribute("stroke-width", "1.6");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  for (const d of paths) {
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", d);
-    svg.appendChild(path);
-  }
-  return svg;
-}
-
-const ICONS = {
-  send: ["M8 13V3", "M3.5 7.5 8 3l4.5 4.5"],
-  stop: ["M4.5 3.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"],
-  chevronRight: ["M6 4l4 4-4 4"],
-  chevronDown: ["M4.5 6.5 8 10l3.5-3.5"],
-  close: ["M4 4l8 8", "M12 4l-8 8"],
-  pencil: ["M10.5 3.5l2 2L6 12l-3 1 1-3 6.5-6.5z"],
-  trash: ["M3 4.5h10", "M6.5 4.5V3h3v1.5", "M4.5 4.5l.5 8h6l.5-8"],
-  chat: ["M3 4.5A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5v5a1.5 1.5 0 0 1-1.5 1.5H7l-3 2.5V11a1.5 1.5 0 0 1-1-1.5z"],
-  lock: ["M4 7.5h8v6H4z", "M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5"],
-  lockOpen: ["M4 7.5h8v6H4z", "M5.5 7.5V5a2.5 2.5 0 0 1 4.8-1"],
-  sparkle: ["M8 2.5 9.2 6.8 13.5 8 9.2 9.2 8 13.5 6.8 9.2 2.5 8 6.8 6.8z"],
-};
-
-function iconButton(name: keyof typeof ICONS, label: string, onClick: () => void): HTMLButtonElement {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "icon-btn";
-  b.title = label;
-  b.setAttribute("aria-label", label);
-  b.appendChild(icon(ICONS[name]));
-  b.addEventListener("click", onClick);
-  return b;
-}
 
 function readStored(key: string): string | null {
   try {
@@ -244,69 +192,6 @@ function themeIsDark(): boolean {
   if (classes.some((c) => c.contains("dark"))) return true;
   if (classes.some((c) => c.contains("light"))) return false;
   return matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
-// A text area that grows with its text up to `maxPx`
-function autoGrow(field: HTMLTextAreaElement, maxPx: number): void {
-  field.style.height = "auto";
-  const wanted = field.scrollHeight;
-  field.style.height = `${Math.min(wanted, maxPx)}px`;
-  field.style.overflowY = wanted > maxPx ? "auto" : "hidden";
-}
-
-function inlineNodes(inlines: Inline[]): Node[] {
-  return inlines.map((part) => {
-    if (part.kind === "text") return document.createTextNode(part.text);
-    const node = document.createElement(part.kind === "bold" ? "strong" : part.kind === "italic" ? "em" : "code");
-    if (part.kind === "code") node.className = "inline";
-    node.textContent = part.text;
-    return node;
-  });
-}
-
-function codeBlock(lang: string, text: string): HTMLElement {
-  const block = div("codeblock");
-  const head = div("code-head");
-  const name = div("", "span");
-  name.textContent = lang;
-  const copy = button("Copy", "copy", () => {
-    const done = (label: string): void => {
-      copy.textContent = label;
-      setTimeout(() => (copy.textContent = "Copy"), 1500);
-    };
-    if (!navigator.clipboard) done("Copy failed"); // plain http on a remote host has no clipboard
-    else navigator.clipboard.writeText(text).then(() => done("Copied"), () => done("Copy failed"));
-  });
-  copy.setAttribute("aria-label", "Copy the code");
-  head.append(name, copy);
-  const pre = document.createElement("pre");
-  const code = document.createElement("code");
-  code.textContent = text;
-  pre.appendChild(code);
-  block.append(head, pre);
-  return block;
-}
-
-// Light Markdown as elements (the tree is chat-items.parseMarkdown); every piece of text goes in through textContent
-function renderMarkdown(into: HTMLElement, text: string): void {
-  for (const block of parseMarkdown(text)) {
-    if (block.kind === "code") {
-      into.appendChild(codeBlock(block.lang, block.text));
-    } else if (block.kind === "list") {
-      const list = document.createElement(block.ordered ? "ol" : "ul");
-      for (const inlines of block.items) {
-        const li = document.createElement("li");
-        li.append(...inlineNodes(inlines));
-        list.appendChild(li);
-      }
-      into.appendChild(list);
-    } else {
-      const p = document.createElement("p");
-      if (block.kind === "heading") p.className = "h";
-      p.append(...inlineNodes(block.inlines));
-      into.appendChild(p);
-    }
-  }
 }
 
 function scrollToCell(cellId: string): void {
@@ -328,7 +213,7 @@ function createDrawer(mount: Mount): Drawer {
   Object.assign(host.style, { position: "fixed", top: "0", right: "0", bottom: "0", zIndex: Z_INDEX, pointerEvents: "none" });
   const shadow = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = STYLES;
+  style.textContent = STYLES + FRAMING_STYLES;
   shadow.appendChild(style);
   const wrap = div("wrap");
   shadow.appendChild(wrap);
@@ -347,11 +232,26 @@ function createDrawer(mount: Mount): Drawer {
   const status = (): string => ((model.get("chat_status") as { status?: string } | undefined)?.status ?? "idle");
   const statusNote = (): string => ((model.get("chat_status") as { note?: string } | undefined)?.note ?? "");
   const config = (): ChatConfig => (model.get("chat_config") as ChatConfig | undefined) ?? {};
+  const framingNow = () => readFraming(model.get("chat_framing"));
+  const isReviewer = (): boolean => model.get("mode") === "reviewer";
   const unlockedNow = (): string[] => (model.get("unlocked_cells") as string[] | undefined) ?? [];
 
   function request(kind: string, extra: Record<string, unknown> = {}): void {
-    model.set("chat_request", { id: newRequestId(), kind, ...extra });
-    model.save_changes();
+    sendChatRequest(model, { id: newRequestId(), kind, ...extra }); // one at a time: chat_request is a single slot
+  }
+
+  // ---- the framing: the same form in the empty chat and in the Context chip's popover ----
+  const framingForms: FramingForm[] = [];
+  function makeFramingForm(): FramingForm {
+    const form = createFramingForm({
+      framing: framingNow,
+      busy: () => !canSend(status()),
+      sendFraming: (question, assumptions) => request("framing", { question, assumptions }),
+      addFile: (name, data) => request("context_add", { name, data }),
+      removeFile: (name) => request("context_remove", { name }),
+    });
+    framingForms.push(form);
+    return form;
   }
 
   // ---- header ----
@@ -359,7 +259,33 @@ function createDrawer(mount: Mount): Drawer {
   const title = div("title", "span");
   title.textContent = "Chat";
   const close = iconButton("close", "Close the chat", () => setOpen(false));
-  head.append(title, close);
+  const newConversation = iconButton("plus", "New conversation", () => askNewConversation());
+  head.append(title, newConversation, close);
+
+  // one step of confirmation, in the header: the conversation is archived, so nothing is lost, but it is not a click to make by accident
+  function askNewConversation(): void {
+    const ask = div("head-confirm");
+    const question = div("", "span");
+    question.textContent = "Start a new conversation?";
+    const cancel = button("Cancel", "text-btn", closeConfirm);
+    const start = button("Start new", "text-btn primary", () => {
+      closeConfirm();
+      if (canSend(status())) request("new_conversation");
+    });
+    ask.append(question, cancel, start);
+    ask.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeConfirm();
+      }
+    });
+    head.replaceChildren(ask);
+    cancel.focus(); // the safe choice is where the keyboard lands
+  }
+  function closeConfirm(): void {
+    head.replaceChildren(title, newConversation, close);
+    newConversation.focus();
+  }
 
   // ---- the list and its empty state ----
   const main = div("main");
@@ -368,7 +294,15 @@ function createDrawer(mount: Mount): Drawer {
   const emptyTitle = div("empty-title");
   emptyTitle.textContent = "How can I help with your analysis?";
   const emptyNote = div("empty-note");
-  empty.append(emptyTitle, emptyNote);
+  const startCard = div("start-card", "section");
+  startCard.setAttribute("aria-label", "Before you start");
+  const startTitle = div("start-title");
+  startTitle.textContent = "Before you start";
+  const startNote = div("start-note");
+  startNote.textContent = "Optional. Say what you want to find out and give the agent background to read.";
+  const startForm = makeFramingForm();
+  startCard.append(startTitle, startNote, startForm.node);
+  empty.append(emptyTitle, emptyNote, startCard);
   main.append(list, empty);
 
   // ---- the composer, with the model and lock chips under it ----
@@ -416,32 +350,52 @@ function createDrawer(mount: Mount): Drawer {
   checklist.setAttribute("aria-label", "Cells the agent may edit");
   lockPop.append(lockText, lockRow, checklist);
   lockWrap.append(lockChip, lockPop);
-  chips.append(modelWrap, lockWrap);
+  const contextWrap = div("chip-wrap");
+  const contextChip = document.createElement("button");
+  contextChip.type = "button";
+  contextChip.className = "chip";
+  contextChip.setAttribute("aria-haspopup", "dialog");
+  contextChip.addEventListener("click", () => togglePopover("context"));
+  const contextPop = div("pop pop-context");
+  contextPop.setAttribute("role", "dialog");
+  contextPop.setAttribute("aria-label", "Context");
+  const popForm = makeFramingForm();
+  contextPop.appendChild(popForm.node);
+  contextWrap.append(contextChip, contextPop);
+  chips.append(modelWrap, lockWrap, contextWrap);
   dock.append(composer, chips);
   panel.append(head, main, banner, dock);
 
   // ---- popovers: one open at a time; a click elsewhere or Escape closes it ----
-  let popover: "model" | "lock" | null = null;
+  let popover: "model" | "lock" | "context" | null = null;
   function showPopover(): void {
     modelPop.hidden = popover !== "model";
     lockPop.hidden = popover !== "lock";
+    contextPop.hidden = popover !== "context";
     modelChip.setAttribute("aria-expanded", String(popover === "model"));
     lockChip.setAttribute("aria-expanded", String(popover === "lock"));
+    contextChip.setAttribute("aria-expanded", String(popover === "context"));
   }
-  function togglePopover(which: "model" | "lock"): void {
+  function togglePopover(which: "model" | "lock" | "context"): void {
     popover = popover === which ? null : which;
     showPopover();
+    if (popover === "context") {
+      popForm.refresh(); // the fields are measured now that they show
+      popForm.focus();
+    }
   }
   const onOutside = (event: Event): void => {
-    if (popover && !event.composedPath().some((n) => n === modelWrap || n === lockWrap)) {
+    if (popover && !event.composedPath().some((n) => n === modelWrap || n === lockWrap || n === contextWrap)) {
       popover = null;
       showPopover();
     }
   };
   const onEscape = (event: KeyboardEvent): void => {
     if (event.key === "Escape" && popover) {
+      const was = popover;
       popover = null;
       showPopover();
+      if (was === "context") contextChip.focus(); // the field that had the focus is hidden now
     }
   };
   document.addEventListener("pointerdown", onOutside);
@@ -781,6 +735,24 @@ function createDrawer(mount: Mount): Drawer {
     node.querySelector<HTMLElement>('[data-focus="confirm-cancel"]')?.focus(); // the safe choice is where the keyboard lands
   }
 
+  // Before the first message the framing is a card in the empty chat; after it, the Context chip under the composer
+  let chatEmpty = true;
+  function renderFraming(): void {
+    const reviewer = isReviewer();
+    const framing = framingNow();
+    const busy = !canSend(status());
+    startCard.hidden = reviewer;
+    contextWrap.hidden = reviewer || chatEmpty;
+    if (contextWrap.hidden && popover === "context") {
+      popover = null;
+      showPopover();
+    }
+    contextChip.replaceChildren(icon(ICONS.paperclip, 14), document.createTextNode(contextChipLabel(framing)), icon(ICONS.chevronDown, 12));
+    newConversation.hidden = reviewer || (chatEmpty && isFramingEmpty(framing));
+    newConversation.disabled = busy;
+    for (const form of framingForms) form.refresh();
+  }
+
   function renderList(): void {
     const merged = mergeLive((model.get("chat_items") as ChatItem[] | undefined) ?? [], model.get("chat_live") as ChatLive | undefined)
       .filter((item) => !(item.live && !item.text)); // a reply with no text yet shows as the dots
@@ -826,6 +798,10 @@ function createDrawer(mount: Mount): Drawer {
       nodes.delete(key);
     }
     empty.hidden = wanted.length > 0;
+    if (chatEmpty !== (wanted.length === 0)) {
+      chatEmpty = wanted.length === 0;
+      renderFraming();
+    }
     if (stick) list.scrollTop = list.scrollHeight;
   }
 
@@ -871,6 +847,7 @@ function createDrawer(mount: Mount): Drawer {
     }
     renderSend();
     renderList();
+    renderFraming();
     locks?.refresh();
     renderLocks();
     marks.refresh();
@@ -969,6 +946,7 @@ function createDrawer(mount: Mount): Drawer {
     items: renderList,
     status: renderStatus,
     edits: () => marks.refresh(),
+    framing: renderFraming,
     config: () => {
       renderHeader();
       renderStatus();
@@ -984,6 +962,8 @@ function createDrawer(mount: Mount): Drawer {
       locks = null;
       marks.stop(); // and so do the marks on edited cells
       draft = input.value;
+      for (const form of framingForms) form.destroy();
+      chatRequests.flush(); // what the form just sent, and anything still waiting, is not lost with the drawer
       host.remove();
     },
   };
@@ -1031,6 +1011,7 @@ export function armChatDrawer(model: ChatModel, el: HTMLElement, root: HTMLEleme
     ["change:chat_config", ifOwner((d) => d.config())],
     ["change:unlocked_cells", ifOwner((d) => d.config())],
     ["change:cell_edits", ifOwner((d) => d.edits())],
+    ["change:chat_framing", ifOwner((d) => d.framing())],
     ["change:chat_enabled", reconcile],
   ];
   for (const [event, callback] of forwards) model.on(event, callback);

@@ -165,10 +165,17 @@ class ChatProvider(Protocol):
     changed (a provider without them is simply not asked). The provider tells the panel which edits are pending with
     ``panel.chat_set_cell_edits([{"cell_id", "kind": "edited" | "added", "before", "after"}])``; the page marks those cells.
 
+    Optionally, for the analyst's framing of a conversation (a provider without them is simply not asked; the reviewer cannot use them):
+    ``set_framing(question, assumptions)`` (two texts, sent when she stops typing), ``add_context_file(name, data)`` (``data`` is the
+    file's bytes; only ``.txt``, ``.md``, ``.markdown`` and ``.pdf`` of at most 10 MB reach it, the panel having checked name and size),
+    ``remove_context_file(name)`` and ``new_conversation()`` (not called while the agent works). The provider answers with
+    ``panel.chat_set_framing({"question", "assumptions", "files": [{"name", "kind", "size", "sha256", "text_chars", "pages"?}]})``,
+    which the page shows; a file counts as added once the framing lists it.
+
     The provider reports through these panel methods, which may be called from any thread:
     ``chat_set_items(items)``, ``chat_add(item)`` (a finished item; the same id replaces it), ``chat_live(item_id, text)`` (the
-    message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice)`` and
-    ``chat_set_unlocked(cell_ids)``.
+    message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice)``,
+    ``chat_set_unlocked(cell_ids)`` and ``chat_set_framing(framing)``.
 
     An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent), and
     optionally ``tool`` (the tool's name), ``allowed`` (False: the call was denied), ``ok`` (False: the call failed), ``detail``,

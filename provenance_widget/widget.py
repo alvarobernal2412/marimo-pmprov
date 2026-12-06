@@ -14,6 +14,7 @@ import anywidget
 import traitlets
 
 from provenance_widget.builder_state import valid_builder_state
+from provenance_widget.chat_context import CONTEXT_MAX_FILES, clean_framing, decode_context_file, safe_file_name
 from provenance_widget.chart_tables import chart_layout, table_cells
 from provenance_widget.element_snapshot import SNAPSHOT_IMAGE_MAX_BYTES
 from provenance_widget.interfaces import EmptyProvenanceSource, ProvenanceSource
@@ -95,6 +96,9 @@ class ProvenanceWidget(anywidget.AnyWidget):
     unlocked_cells = traitlets.List([]).tag(sync=True)
     # The agent's edits to cells that the analyst has not kept or undone yet: [{"cell_id", "kind": "edited"|"added", "before", "after"}]
     cell_edits = traitlets.List(traitlets.Dict()).tag(sync=True)
+    # The analyst's framing of the conversation: {"question", "assumptions", "files": [{"name", "kind", "size", "sha256", "text_chars",
+    # "pages"?}]}. Owned by the provider, which echoes what it stored (chat_set_framing).
+    chat_framing = traitlets.Dict({}).tag(sync=True)
 
 
 def _takes(function, name: str) -> bool:
@@ -125,6 +129,8 @@ def _decode_png(encoded) -> bytes | None:
 _AUTO_REFRESH_INTERVAL_SECONDS = 0.75
 _VALID_MODES = ("analyst", "reviewer")
 _CHAT_STATUSES = ("idle", "starting", "working", "stopping", "error")
+# the statuses in which the agent is at work
+_CHAT_BUSY = ("starting", "working", "stopping")
 # the message being written is sent to the page at most this often (five times a second)
 _CHAT_LIVE_INTERVAL_SECONDS = 0.2
 _CHAT_REQUESTS_REMEMBERED = 500
@@ -478,6 +484,12 @@ class ProvenancePanel:
             self.widget.cell_edits = [dict(e) for e in edits]
             self._chat_push("cell_edits")
 
+    def chat_set_framing(self, framing: dict) -> None:
+        """The framing of the conversation as the provider stored it (question, assumptions and the context files; any thread)."""
+        with self._chat_lock:
+            self.widget.chat_framing = clean_framing(framing)
+            self._chat_push("chat_framing")
+
     # ---- chat: what the page asks for ----
 
     def _on_chat_request(self, change: dict) -> None:
@@ -519,6 +531,8 @@ class ProvenancePanel:
             method = getattr(chat, "keep_edit" if kind == "edit_keep" else "undo_edit", None)
             if self._mode != "reviewer" and isinstance(cell_id, str) and cell_id and callable(method):
                 method(cell_id)
+        elif kind in ("framing", "context_add", "context_remove", "new_conversation"):
+            self._handle_framing_request(kind, request)
         elif kind in ("note_edit", "note_delete") and isinstance(annotation_id, str) and annotation_id:
             if self._mode == "reviewer":  # read-only persona, as for annotations
                 return
@@ -526,6 +540,44 @@ class ProvenancePanel:
                 self._chat_note_edit(annotation_id, text)
             elif kind == "note_delete":
                 self._chat_note_delete(annotation_id)
+
+    def _handle_framing_request(self, kind: str, request: dict) -> None:
+        """The analyst's framing of the conversation. Each call is optional on the provider (an older one is simply not asked), and
+        the reviewer, who only reads, cannot change it."""
+        if self._mode == "reviewer":
+            return
+        chat = self._chat
+        method = getattr(chat, {
+            "framing": "set_framing", "context_add": "add_context_file", "context_remove": "remove_context_file",
+            "new_conversation": "new_conversation",
+        }[kind], None)
+        if not callable(method):
+            return
+        if self.widget.chat_status.get("status") in _CHAT_BUSY and kind != "new_conversation":
+            return  # the framing waits while the agent works (the page disables it too)
+        if kind == "framing":
+            question, assumptions = request.get("question"), request.get("assumptions")
+            if isinstance(question, str) and isinstance(assumptions, str):
+                method(question, assumptions)
+        elif kind == "context_add":
+            name = safe_file_name(request.get("name"))
+            data = decode_context_file(name, request.get("data"))
+            if data is None:
+                _log.warning("A context file was refused: wrong extension, not base64, or over the size limit")
+                return
+            listed = {f.get("name") for f in (self.widget.chat_framing.get("files") or [])}
+            if name not in listed and len(listed) >= CONTEXT_MAX_FILES:
+                _log.warning("A context file was refused: %d files are attached already", len(listed))
+                return
+            method(name, data)
+        elif kind == "context_remove":
+            name = safe_file_name(request.get("name"))
+            if name is not None:
+                method(name)
+        elif self.widget.chat_status.get("status") in _CHAT_BUSY:
+            return  # a new conversation is refused while the agent works
+        else:
+            method()
 
     def _find_annotation(self, annotation_id: str) -> dict | None:
         for node in (self.widget.tree.get("nodes") or {}).values():
