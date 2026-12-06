@@ -21,14 +21,24 @@ export interface TagJson {
   color: string;
 }
 
+// Who made a step or wrote an annotation. `agent_type` is "human" or "ai"; `model` is set for an AI agent that recorded one.
+export interface AgentJson {
+  agent_id: string;
+  agent_type: string;
+  display_name: string;
+  model?: string | null;
+}
+
 export interface AnnotationJson {
   annotationId: string;
   title: string;
   note: string;
   tags: TagJson[];
   artifacts: ArtifactRefJson[];
-  author: { agent_id: string; agent_type: string; display_name: string };
+  author: AgentJson;
   timestamp: string;
+  // the analyst changed an agent's annotation in the panel; it keeps its agent
+  editedByAnalyst?: boolean;
 }
 
 export interface OperationJson {
@@ -47,6 +57,7 @@ export interface ProvenanceNodeJson {
   params: Record<string, unknown>;
   delta: Delta;
   annotations: AnnotationJson[];
+  agent?: AgentJson | null;
 }
 
 export interface ProvenanceTreeJson {

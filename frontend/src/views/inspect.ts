@@ -1,10 +1,14 @@
 import type { ProvenanceNodeJson, ProvenanceTreeJson } from "../types";
 import { CATEGORY_COLOR } from "../types";
 import { tagChip } from "../components/tag-chip";
-import { formatTimestamp } from "../annotations";
+import { formatTimestamp, splitNotes } from "../annotations";
+import { agentBadge } from "../components/agent-badge";
+import { annotationCard } from "../components/annotation-card";
 
 interface AnyModel {
   get(key: string): unknown;
+  set(key: string, value: unknown): void;
+  save_changes(): void;
 }
 
 function reproductionPath(tree: ProvenanceTreeJson, stateId: string): ProvenanceNodeJson[] {
@@ -44,6 +48,8 @@ export function renderInspect(container: HTMLElement, model: AnyModel, stateIdOv
   head.style.setProperty("--category-color", CATEGORY_COLOR[node.operation.category] ?? "#64748B");
   head.appendChild(line("pw-inspect-title", node.operation.name));
   head.appendChild(line("pw-inspect-command", `${node.operation.commandName} · ${node.operation.category.replace("_", " ").toLowerCase()}`));
+  const madeBy = agentBadge(node.agent);
+  if (madeBy) head.appendChild(madeBy);
   container.appendChild(head);
 
   const changes = document.createElement("div");
@@ -70,10 +76,11 @@ export function renderInspect(container: HTMLElement, model: AnyModel, stateIdOv
 
   const annotations = document.createElement("div");
   annotations.className = "pw-annotation-pane";
-  if (node.annotations.length === 0) {
+  const notes = splitNotes(node.annotations);
+  if (notes.human.length === 0) {
     annotations.appendChild(line("pw-node-no-annotations", "No annotations on this step."));
   }
-  node.annotations.forEach((a) => {
+  notes.human.forEach((a) => {
     const row = document.createElement("div");
     row.className = "pw-inspect-annotation";
     const top = document.createElement("div");
@@ -93,4 +100,21 @@ export function renderInspect(container: HTMLElement, model: AnyModel, stateIdOv
     annotations.appendChild(row);
   });
   container.appendChild(annotations);
+
+  // What agents wrote about this step: kept out of the Annotations tab, editable and deletable here like the analyst's own.
+  if (notes.agent.length > 0) {
+    const group = document.createElement("div");
+    group.className = "pw-agent-notes";
+    group.appendChild(line("pw-agent-notes-title", "Agent annotations"));
+    const mode = (model.get("mode") as string) ?? "analyst";
+    notes.agent.forEach((annotation) =>
+      group.appendChild(
+        annotationCard(
+          { stateId: node.stateId, annotation },
+          { mode, model, isCurrent: false, canReplay: false, step: null, onReplay: () => {}, inline: true },
+        ),
+      ),
+    );
+    container.appendChild(group);
+  }
 }

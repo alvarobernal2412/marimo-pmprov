@@ -1,7 +1,26 @@
-import type { AnnotationJson, ProvenanceTreeJson } from "./types";
+import type { AgentJson, AnnotationJson, ProvenanceTreeJson } from "./types";
 
 interface AnyModel {
   get(key: string): unknown;
+}
+
+// Whether an agent is an AI. The one rule for steps (badge) and annotations (see isAgentNote); the exported report applies the same
+// one in Python (interfaces.is_agent_note).
+export function isAiAgent(agent: AgentJson | null | undefined): boolean {
+  return agent?.agent_type === "ai";
+}
+
+// An annotation written by an AI agent. The Annotations tab, its count and order leave these out; they show where a step is inspected.
+export function isAgentNote(annotation: AnnotationJson): boolean {
+  return isAiAgent(annotation.author);
+}
+
+// A step's annotations as two groups, each in the order given: the analyst's own and the agents'.
+export function splitNotes(annotations: readonly AnnotationJson[]): { human: AnnotationJson[]; agent: AnnotationJson[] } {
+  return {
+    human: annotations.filter((a) => !isAgentNote(a)),
+    agent: annotations.filter(isAgentNote),
+  };
 }
 
 export interface AnnotationRow {
@@ -12,8 +31,9 @@ export interface AnnotationRow {
 // Merge node-attached annotations with widget commits, drop removed ones and
 // apply edits. Mutates tree.nodes[*].annotations in place (the tree object is
 // the model's own, shared with the tree/inspect views) and is idempotent.
-// Returns every annotation in time order, oldest first — including commits
+// Returns the analyst's annotations in time order, oldest first — including commits
 // whose stateId isn't a tree node (e.g. "python"), which have no node to hold them.
+// Agents' annotations stay on their nodes (for the inspector) but are not rows: the list, its count and its order are the analyst's.
 export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): AnnotationRow[] {
   const removed = new Set((model.get("removed_annotations") as string[]) ?? []);
   const edited = (model.get("edited_annotations") as Record<string, AnnotationJson>) ?? {};
@@ -46,7 +66,9 @@ export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): A
 
   for (const node of Object.values(tree.nodes)) node.annotations = perNode.get(node.stateId) ?? [];
 
-  return rows.sort((a, b) => timeOf(a.annotation.timestamp) - timeOf(b.annotation.timestamp));
+  return rows
+    .filter((row) => !isAgentNote(row.annotation))
+    .sort((a, b) => timeOf(a.annotation.timestamp) - timeOf(b.annotation.timestamp));
 }
 
 function timeOf(timestamp: string): number {

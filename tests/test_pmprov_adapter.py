@@ -695,3 +695,153 @@ def test_a_malformed_builder_state_is_not_stored_but_the_chart_is_still_recorded
     adapter.record_chart("b", "raw_events", CHART, builder={"cellId": "X", "tabs": [{"tabName": "t"}]})  # a tab without type or config
     assert adapter.charts_to_restore() == {}
     assert len(_chart_nodes(adapter)) == 2
+
+
+# --- agents on steps and annotations (pmprov 0.11) ---------------------------------------------------
+
+needs_agents = pytest.mark.skipif(
+    not hasattr(RuntimeTracker, "register_agent"), reason="pmprov before 0.11 has no agents on steps"
+)
+
+
+def _step(rt, event_log, name="f"):
+    rt.trace_step(func=lambda df: df.assign(x=1), func_name=name, raw_line=f"df={name}(df)", args=[event_log], kwargs={})
+    _settle(rt)
+    return rt._current_state_id
+
+
+def _annotate(rt, state_id, text):
+    from models.annotations import AnnotatableType
+
+    return rt.annotate([(AnnotatableType.ANALYSIS_STATE, state_id)], text)
+
+
+@needs_agents
+def test_a_step_and_a_note_made_by_an_ai_agent_read_back_with_the_agent(rt, event_log):
+    from provenance_widget.interfaces import is_agent_note
+
+    ai = rt.register_agent("claude", model="claude-test-1")
+    with rt.acting_as(ai):
+        ai_state = _step(rt, event_log, "ai_step")
+        _annotate(rt, ai_state, "the agent saw this")
+    human_state = _step(rt, event_log, "human_step")
+    human_note_id = _annotate(rt, human_state, "my own note")
+
+    tree = PmprovAdapter(rt).get_tree()
+
+    ai_node, human_node = tree.nodes[ai_state], tree.nodes[human_state]
+    assert (ai_node.agent.agent_type, ai_node.agent.model, ai_node.agent.display_name) == ("ai", "claude-test-1", "claude")
+    assert human_node.agent.agent_type == "human" and human_node.agent.model is None
+    [ai_note] = ai_node.annotations
+    assert (ai_note.author.agent_type, ai_note.author.model, ai_note.author.display_name) == ("ai", "claude-test-1", "claude")
+    assert is_agent_note(ai_note)
+    [human_note] = human_node.annotations
+    assert human_note.annotation_id == human_note_id and not is_agent_note(human_note)
+    assert human_note.author.agent_id == rt._agent.agent_id
+
+
+@needs_agents
+def test_the_ai_note_is_left_out_of_the_report_and_the_human_one_is_kept(rt, event_log):
+    from provenance_widget.export_pdf import collect_rows
+    from provenance_widget.serialize import tree_to_json
+
+    ai = rt.register_agent("claude", model="claude-test-1")
+    state_id = _step(rt, event_log)
+    with rt.acting_as(ai):
+        _annotate(rt, state_id, "agent remark")
+    _annotate(rt, state_id, "analyst remark")
+
+    tree = tree_to_json(PmprovAdapter(rt).get_tree())
+
+    assert {a["note"] for a in tree["nodes"][state_id]["annotations"]} == {"agent remark", "analyst remark"}
+    assert tree["nodes"][state_id]["agent"]["agent_type"] == "human"
+    assert [r.annotation["note"] for r in collect_rows(tree, [], [], {}, {})] == ["analyst remark"]
+
+
+@needs_agents
+def test_an_ai_note_can_be_edited_and_deleted_and_keeps_its_agent(rt, event_log):
+    ai = rt.register_agent("claude", model="claude-test-1")
+    state_id = _step(rt, event_log)
+    with rt.acting_as(ai):
+        note_id = _annotate(rt, state_id, "first thought")
+    adapter = PmprovAdapter(rt)
+    assert adapter.get_tree().nodes[state_id].annotations[0].edited_by_analyst is False
+
+    adapter.update_annotation(note_id, {"note": "corrected", "tags": []})
+
+    [note] = adapter.get_tree().nodes[state_id].annotations
+    assert (note.note, note.author.agent_type, note.author.model) == ("corrected", "ai", "claude-test-1")
+    assert note.edited_by_analyst is True
+    assert PmprovAdapter(rt).get_tree().nodes[state_id].annotations[0].edited_by_analyst is True  # kept for a new session
+
+    adapter.remove_annotation(note_id)
+    assert adapter.get_tree().nodes[state_id].annotations == []
+
+
+def test_a_history_without_agent_names_or_models_reads_as_all_human(rt, event_log, monkeypatch):
+    from provenance_widget.interfaces import is_agent_note
+
+    state_id = _step(rt, event_log)
+    _annotate(rt, state_id, "plain note")
+    storage = rt.storage
+    detail = storage.load_state_detail
+    monkeypatch.setattr(
+        storage, "load_state_detail",
+        lambda sid: {k: v for k, v in detail(sid).items() if k != "agent"},  # a pmprov before 0.11
+    )
+    monkeypatch.setattr(type(storage), "load_agents", None, raising=False)
+
+    node = PmprovAdapter(rt).get_tree().nodes[state_id]
+
+    assert node.agent is None
+    assert [is_agent_note(a) for a in node.annotations] == [False]
+    assert node.annotations[0].author.agent_id == rt._agent.agent_id
+
+
+def test_an_agent_row_without_name_or_model_reads_with_the_username():
+    from provenance_widget.pmprov_adapter import _agent_of
+
+    agent = _agent_of({"agent_id": "a1", "agent_type": "human", "username": "ana"})
+
+    assert (agent.display_name, agent.model, agent.agent_type) == ("ana", None, "human")
+    assert _agent_of(None) is None
+
+
+def test_invalidate_annotations_shows_a_note_written_straight_through_the_tracker(rt, event_log):
+    state_id = _step(rt, event_log)
+    adapter = PmprovAdapter(rt)
+    assert adapter.get_tree().nodes[state_id].annotations == []
+
+    _annotate(rt, state_id, "written behind the adapter's back")
+    assert adapter.get_tree().nodes[state_id].annotations == []  # the node is cached, nothing marked it dirty
+
+    adapter.invalidate_annotations()
+    assert [a.note for a in adapter.get_tree().nodes[state_id].annotations] == ["written behind the adapter's back"]
+
+
+def test_an_edit_without_tags_leaves_the_tags_of_the_note_alone(rt, event_log):
+    state_id = _traced_state(rt, event_log)
+    adapter = PmprovAdapter(rt)
+    annotation_id = adapter.persist_annotation(state_id, {"note": "first", "tags": [{"name": "keep"}]})
+
+    adapter.update_annotation(annotation_id, {"note": "second"})
+
+    annotation = adapter.get_tree().nodes[state_id].annotations[0]
+    assert annotation.note == "second" and [t.name for t in annotation.tags] == ["keep"]
+
+
+@needs_agents
+def test_only_a_real_change_to_an_ai_note_is_remembered_as_edited(rt, event_log):
+    ai = rt.register_agent("claude", model="claude-test-1")
+    state_id = _step(rt, event_log)
+    with rt.acting_as(ai):
+        ai_note = _annotate(rt, state_id, "agent thought")
+    human_note = _annotate(rt, state_id, "my thought")
+    adapter = PmprovAdapter(rt)
+
+    adapter.update_annotation(ai_note, {"note": "agent thought", "tags": []})  # saved unchanged
+    adapter.update_annotation(human_note, {"note": "my thought, revised", "tags": []})  # the analyst's own note
+    assert adapter._read_edited() == set()
+
+    adapter.update_annotation(ai_note, {"note": "agent thought, corrected", "tags": []})
+    assert adapter._read_edited() == {ai_note}

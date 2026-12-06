@@ -45,6 +45,12 @@ body.pw-picking-active * { cursor: crosshair !important; }
 
 .pw-op-badge { font-size: 11px; text-transform: uppercase; color: var(--category-color, #64748B); font-weight: 600; }
 .pw-node-title { font-weight: 700; margin: 2px 0; }
+.pw-agent-badge { display: inline-block; flex: 0 0 auto; font-size: 10px; font-weight: 600; line-height: 1; padding: 2px 6px; border-radius: 999px; color: #6D28D9; background: #EDE9FE; white-space: nowrap; }
+@media (prefers-color-scheme: dark) { .pw-agent-badge { color: #DDD6FE; background: #4C1D95; } }
+.pw-agent-notes { margin-top: 8px; border-top: 1px solid #E2E8F0; padding-top: 6px; }
+@media (prefers-color-scheme: dark) { .pw-agent-notes { border-color: #334155; } }
+.pw-agent-notes-title { font-size: 11px; font-weight: 600; text-transform: uppercase; color: #64748B; margin-bottom: 4px; }
+.pw-agent-edited { font-size: 11px; font-style: italic; color: #64748B; margin-top: 4px; }
 .pw-node-note { font-size: 12px; color: #64748B; margin-bottom: 4px; }
 .pw-node-tags, .pw-node-artifacts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; min-width: 0; }
 

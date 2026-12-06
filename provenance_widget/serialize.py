@@ -21,6 +21,7 @@ def tree_to_json(tree: ProvenanceTree) -> dict:
                 "commandName": node_dict["operation"]["command_name"],
                 "category": node_dict["operation"]["category"],
             },
+            "agent": node_dict["agent"],
             "params": node_dict["params"],
             "delta": {
                 "columnsAdded": node_dict["delta"]["columns_added"],
@@ -47,6 +48,7 @@ def tree_to_json(tree: ProvenanceTree) -> dict:
                     ],
                     "author": a["author"],
                     "timestamp": a["timestamp"],
+                    "editedByAnalyst": a["edited_by_analyst"],
                 }
                 for a in node_dict["annotations"]
             ],

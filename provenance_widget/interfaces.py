@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class StepCategory(str, Enum):
@@ -19,6 +19,22 @@ class Agent:
     agent_id: str
     agent_type: str
     display_name: str
+    # the model an AI agent ran on (pmprov 0.11 and later); None for a person and for histories that do not record it
+    model: str | None = None
+
+
+AI_AGENT_TYPE = "ai"
+
+
+def is_agent_note(annotation: Any) -> bool:
+    """Whether an annotation was written by an AI agent. The one place that decides it: the Annotations tab, its count and
+    order, and the exported report leave such notes out (the frontend's `isAgentNote` applies the same rule to the same field).
+
+    Takes an `Annotation` or its serialized dict (`author.agent_type`); anything without an author counts as human.
+    """
+    author = annotation.get("author") if isinstance(annotation, dict) else getattr(annotation, "author", None)
+    agent_type = author.get("agent_type") if isinstance(author, dict) else getattr(author, "agent_type", None)
+    return agent_type == AI_AGENT_TYPE
 
 
 @dataclass
@@ -85,6 +101,8 @@ class Annotation:
     artifacts: list[ArtifactRef]
     author: Agent
     timestamp: str
+    # set once the analyst changed the text in the panel (pmprov itself does not keep that); shown on an agent's note
+    edited_by_analyst: bool = False
 
 
 @dataclass
@@ -96,6 +114,8 @@ class ProvenanceNode:
     params: dict
     delta: Delta
     annotations: list[Annotation] = field(default_factory=list)
+    # who made the step (None when the source does not say); a step of an AI agent gets a badge in the panel
+    agent: Agent | None = None
 
 
 @dataclass

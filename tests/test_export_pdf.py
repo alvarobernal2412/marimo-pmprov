@@ -623,3 +623,15 @@ def test_a_chart_recorded_as_its_picture_is_drawn_as_a_figure():
     rows = collect_rows(TREE, [{"stateId": "s2", "annotation": _annotation("a", "x", "2026-01-01T10:00:00Z", artifacts=[ref])}], [], {}, {})
     text = text_of(build_pdf(rows, lambda row, ref: buffer.getvalue(), compress=False))
     assert "Figure 1." in text and "PNG" not in text
+
+
+def test_notes_of_an_ai_agent_are_left_out_of_the_report():
+    ai_note = {**_annotation("ai-1", "agent remark", "2026-01-01T10:00:00Z"), "author": {"display_name": "claude", "agent_type": "ai"}}
+    human_note = {**_annotation("h-1", "my remark", "2026-01-01T11:00:00Z"), "author": {"display_name": "A", "agent_type": "human"}}
+    tree = {"nodes": {"s1": _node("s1", None, "load", annotations=[ai_note, human_note])}}
+
+    rows = collect_rows(tree, [{"stateId": "s1", "annotation": {**ai_note, "annotationId": "ai-2"}}], [], {}, {})
+
+    assert [r.annotation["annotationId"] for r in rows] == ["h-1"]
+    text = text_of(build_pdf(rows, None, compress=False))
+    assert "my remark" in text and "agent remark" not in text

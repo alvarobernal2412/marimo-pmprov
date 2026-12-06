@@ -33,6 +33,7 @@ from provenance_widget.chart_tables import (
 )
 from provenance_widget.repeats import DEFAULT_MIN_LENGTH, find_repeated_runs
 from provenance_widget.interfaces import (
+    AI_AGENT_TYPE,
     Agent,
     Annotation,
     ArtifactRef,
@@ -53,6 +54,7 @@ _PICKED_KEYS = ('artifactId', 'artifactName', 'granularity', 'detail')
 _KEPT_SNAPSHOT_KINDS = ('table', 'text')
 _PICKED_FILE = 'picked_elements.json'
 _TAGS_FILE = 'note_tags.json'
+_EDITED_FILE = 'note_edited.json'
 
 _SNAPSHOT_CACHE_SIZE = 6  # restored artifact versions kept in memory
 _DEFAULT_TAG_COLOR = "#64748B"
@@ -102,6 +104,20 @@ def _chart_title(table_name: str, settings: dict) -> str:
     return f"{kind} chart of {table_name}" + (f": {columns}" if columns else "")
 
 
+def _agent_of(row: dict | None) -> Agent | None:
+    """An `Agent` from pmprov's agent record (`{agent_id, agent_type, username, name, model, config}`); None without one.
+    Missing keys read as None, so a history from before pmprov 0.11 (no name, model or config) reads as a plain human."""
+    if not isinstance(row, dict) or not row.get("agent_id"):
+        return None
+    agent_type = row.get("agent_type") or "human"
+    return Agent(
+        agent_id=row["agent_id"],
+        agent_type=getattr(agent_type, "value", agent_type),
+        display_name=row.get("name") or row.get("username") or row["agent_id"],
+        model=row.get("model") or None,
+    )
+
+
 class PmprovAdapter:
     """Reads a pmprov RuntimeTracker's history as a ProvenanceTree.
 
@@ -129,6 +145,7 @@ class PmprovAdapter:
         self._tree_lock = threading.RLock()
         self._picked_lock = threading.Lock()
         self._tags_lock = threading.Lock()
+        self._edited_lock = threading.Lock()
         # the settings last recorded for each table's chart (by the table's name), so a chart that has not changed is not recorded
         # again; read from the stored history the first time, so a restarted notebook does not repeat what it already holds
         self._chart_lock = threading.Lock()
@@ -138,6 +155,8 @@ class PmprovAdapter:
         self._chart_tabs: dict[str, list] = {}
         self._cell_tabs: dict[str, list] = {}
         self._chart_answers: dict[str, dict] = {}
+        # agent_id -> Agent for the agents registered in this history (pmprov 0.11 and later), read when an unknown one turns up
+        self._agents: dict[str, Agent] = {}
         self._author = Agent(
             agent_id=tracker._agent.agent_id,
             agent_type=tracker._agent.agent_type.value,
@@ -158,6 +177,12 @@ class PmprovAdapter:
     def get_tree(self) -> ProvenanceTree:
         with self._tree_lock:
             return self._build_tree()
+
+    def invalidate_annotations(self) -> None:
+        """Reload the annotations of every state at the next read. For annotations written without going through this adapter
+        (an agent annotating through the tracker), which would otherwise stay unseen on states already read."""
+        with self._tree_lock:
+            self._all_annotations_dirty = True
 
     def _mark_annotations_dirty(self, state_id: str | None) -> None:
         if state_id is None:
@@ -260,6 +285,7 @@ class PmprovAdapter:
                     row_count_after=rows_after,
                 ),
                 annotations=self._load_annotations(output_id),
+                agent=_agent_of(detail.get("agent")),
             )
 
         self._dirty_annotations.clear()
@@ -470,6 +496,7 @@ class PmprovAdapter:
             for t in self._rt.storage.load_tags("analysis_state", state_id)
         ]
         own_tags = self._read_note_tags()
+        edited = self._read_edited()
         whole_step = [ArtifactRef(artifact_id=state_id, artifact_name=state_id, granularity="dataset")]
         picked = self._read_picked()
 
@@ -484,11 +511,30 @@ class PmprovAdapter:
                     else state_tags
                 ),
                 artifacts=self._picked_refs(picked.get(a["annotation_id"])) or whole_step,
-                author=self._author,
+                author=self._author_of(a.get("agent_id")),
                 timestamp=a["created_at"],
+                edited_by_analyst=a["annotation_id"] in edited,
             )
             for a in raw_annotations
         ]
+
+    def _author_of(self, agent_id: str | None) -> Agent:
+        """Who wrote an annotation: the agent stored with it (resolved through the history's agents); the session's human when the
+        annotation has none or its agent is not recorded (a history from before pmprov 0.11)."""
+        if not agent_id or agent_id == self._author.agent_id:
+            return self._author
+        if agent_id not in self._agents:
+            self._read_agents()
+        return self._agents.get(agent_id) or Agent(agent_id=agent_id, agent_type="human", display_name=agent_id)
+
+    def _read_agents(self) -> None:
+        load = getattr(self._rt.storage, "load_agents", None)  # pmprov 0.11 and later
+        if not callable(load):
+            return
+        for row in load(self._rt._history.history_id):
+            agent = _agent_of(row)
+            if agent is not None:
+                self._agents[agent.agent_id] = agent
 
     def persist_annotation(self, state_id: str, annotation_dict: dict) -> str | None:
         """Persist a committed annotation (from `ProvenancePanel.commit_annotation()`
@@ -584,6 +630,29 @@ class PmprovAdapter:
             if tags.pop(annotation_id, None) is not None:
                 self._write_note_tags(tags)
 
+    # Whether the analyst changed an annotation's text in the panel. pmprov keeps no edit history, so the ids are kept in a third small
+    # file next to the database; an agent's annotation shows "edited by the analyst" from it.
+    def _edited_path(self) -> Path:
+        return Path(self._rt.storage.db_path).parent / _EDITED_FILE
+
+    def _read_edited(self) -> set[str]:
+        try:
+            stored = json.loads(self._edited_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        return set(stored) if isinstance(stored, list) else set()
+
+    def _remember_edited(self, annotation_id: str, edited: bool) -> None:
+        with self._edited_lock:
+            ids = self._read_edited()
+            if (annotation_id in ids) == edited:
+                return
+            ids.symmetric_difference_update({annotation_id})
+            path = self._edited_path()
+            scratch = path.with_name(path.name + ".tmp")
+            scratch.write_text(json.dumps(sorted(ids)), encoding="utf-8")
+            os.replace(scratch, path)
+
     @staticmethod
     def _kept_snapshot(ref: dict) -> dict:
         snapshot = ref.get("snapshot")
@@ -625,6 +694,11 @@ class PmprovAdapter:
                 return state["state_id"]
         return None
 
+    def _stored_annotation(self, state_id: str | None, annotation_id: str) -> dict | None:
+        if state_id is None:
+            return None
+        return next((a for a in self._rt.storage.load_annotations("analysis_state", state_id) if a["annotation_id"] == annotation_id), None)
+
     def _state_tag_names(self, state_id: str) -> set[str]:
         return {t["name"] for t in self._rt.storage.load_tags("analysis_state", state_id)}
 
@@ -643,6 +717,7 @@ class PmprovAdapter:
         self._rt.remove_annotation(annotation_id)
         self._forget_picked(annotation_id)
         self._forget_note_tags(annotation_id)
+        self._remember_edited(annotation_id, False)
         self._note_states.pop(annotation_id, None)
         self._mark_annotations_dirty(state_id)
         if state_id is None:
@@ -665,10 +740,14 @@ class PmprovAdapter:
 
         from models.annotations import AnnotatableType
 
-        self._rt.update_annotation(annotation_id, text)
         state_id = self._annotation_state(annotation_id)
+        stored = self._stored_annotation(state_id, annotation_id)
+        self._rt.update_annotation(annotation_id, text)
+        # "edited by the analyst" is for an AI agent's annotation whose text really changed; the analyst's own annotations carry no such mark
+        if stored is not None and stored["text"] != text and self._author_of(stored.get("agent_id")).agent_type == AI_AGENT_TYPE:
+            self._remember_edited(annotation_id, True)
         self._mark_annotations_dirty(state_id)
-        if state_id is None:
+        if state_id is None or "tags" not in annotation_dict:  # no tags given: the annotation keeps its own
             return
         own_tags = self._read_note_tags()
         old_names = set(own_tags[annotation_id]) if annotation_id in own_tags else self._state_tag_names(state_id)

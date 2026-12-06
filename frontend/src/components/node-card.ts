@@ -3,6 +3,8 @@ import { CATEGORY_COLOR } from "../types";
 import { tagChip } from "./tag-chip";
 import { artifactBadge } from "./artifact-badge";
 import { icon } from "./icons";
+import { agentBadge } from "./agent-badge";
+import { splitNotes } from "../annotations";
 
 export function nodeCard(
   node: ProvenanceNodeJson,
@@ -36,20 +38,24 @@ export function nodeCard(
   badge.className = "pw-op-badge";
   badge.textContent = node.operation.category.replace("_", " ");
   card.appendChild(badge);
+  const agent = agentBadge(node.agent);
+  if (agent) card.appendChild(agent);
 
   const title = document.createElement("div");
   title.className = "pw-node-title";
   title.textContent = node.operation.name;
   card.appendChild(title);
 
-  if (node.annotations.length === 0) {
+  // an agent's annotations are shown where the step is inspected, not on its card
+  const notes = splitNotes(node.annotations).human;
+  if (notes.length === 0) {
     const empty = document.createElement("div");
     empty.className = "pw-node-no-annotations";
     empty.textContent = "No annotations on this state yet.";
     card.appendChild(empty);
   }
 
-  node.annotations.forEach((annotation) => {
+  notes.forEach((annotation) => {
     const block = document.createElement("div");
     block.className = "pw-annotation-block";
 
@@ -110,12 +116,16 @@ export function compactNodeCard(
   name.textContent = node.operation.name;
   card.appendChild(name);
 
-  if (node.annotations.length > 0) {
+  const aiBadge = agentBadge(node.agent);
+  if (aiBadge) card.appendChild(aiBadge);
+
+  const noteCount = splitNotes(node.annotations).human.length;
+  if (noteCount > 0) {
     const count = document.createElement("span");
     count.className = "pw-cnode-count";
-    count.title = `${node.annotations.length} annotation${node.annotations.length === 1 ? "" : "s"}`;
+    count.title = `${noteCount} annotation${noteCount === 1 ? "" : "s"}`;
     count.appendChild(icon("note", 11));
-    count.appendChild(document.createTextNode(String(node.annotations.length)));
+    count.appendChild(document.createTextNode(String(noteCount)));
     card.appendChild(count);
   }
   card.addEventListener("click", opts.onSelect);

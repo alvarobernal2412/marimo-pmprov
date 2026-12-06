@@ -1,7 +1,8 @@
 import type { AnnotationJson } from "../types";
 import { tagChip } from "./tag-chip";
 import { artifactBadge } from "./artifact-badge";
-import { formatTimestamp } from "../annotations";
+import { formatTimestamp, isAgentNote } from "../annotations";
+import { agentBadge } from "./agent-badge";
 import { icon } from "./icons";
 
 interface AnyModel {
@@ -69,7 +70,16 @@ function parseTags(raw: string): { name: string; color: string }[] {
 // "Replay" to move the stepper to the state this annotation sits on.
 export function annotationCard(
   row: Row,
-  opts: { mode: string; model: AnyModel; isCurrent: boolean; canReplay: boolean; step: number | null; onReplay: () => void },
+  opts: {
+    mode: string;
+    model: AnyModel;
+    isCurrent: boolean;
+    canReplay: boolean;
+    step: number | null;
+    onReplay: () => void;
+    // drawn where a step is inspected rather than in the history list: no "Jump to anchor" (the step is already open)
+    inline?: boolean;
+  },
 ): HTMLElement {
   const { annotation } = row;
   const { mode, model } = opts;
@@ -110,6 +120,8 @@ export function annotationCard(
     const text = annotation.note || annotation.title;
     title.textContent = open ? label || preview(text) : label ? `${label}: ${preview(text)}` : preview(text);
     line.appendChild(title);
+    const byAgent = isAgentNote(annotation) ? agentBadge(annotation.author) : null;
+    if (byAgent) line.appendChild(byAgent);
     const time = document.createElement("time");
     time.className = "pw-timestamp";
     time.dateTime = annotation.timestamp;
@@ -146,9 +158,16 @@ export function annotationCard(
       annotation.artifacts.forEach((a) => artifacts.appendChild(artifactBadge(a)));
       details.appendChild(artifacts);
     }
+    if (isAgentNote(annotation) && annotation.editedByAnalyst) {
+      const edited = document.createElement("div");
+      edited.className = "pw-agent-edited";
+      edited.textContent = "edited by the analyst";
+      details.appendChild(edited);
+    }
     details.appendChild(actions);
 
     if (mode === "reviewer") {
+      if (opts.inline) return;
       const replayBtn = smallButton("Jump to anchor", "pw-replay-state-btn", opts.onReplay);
       replayBtn.disabled = !opts.canReplay;
       replayBtn.title = opts.canReplay
@@ -202,6 +221,7 @@ export function annotationCard(
             title: noteField.value.slice(0, 40) || "Untitled annotation",
             note: noteField.value,
             tags: parseTags(tagField.value),
+            editedByAnalyst: isAgentNote(annotation) ? true : annotation.editedByAnalyst,
           },
         });
         model.save_changes();

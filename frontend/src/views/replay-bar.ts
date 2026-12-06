@@ -1,5 +1,6 @@
 import type { ProvenanceTreeJson } from "../types";
 import { icon } from "../components/icons";
+import { splitNotes } from "../annotations";
 import { cursorStateId, isInitial, latestStateId, moveCursor, moveToInitial, nextChoices, pathTo } from "../replay";
 import { onReplayStatus, replayStatus, type ReplayStatus } from "../replay-status";
 
@@ -146,7 +147,8 @@ export function renderReplayBar(container: HTMLElement, model: AnyModel): void {
   }
   const count = document.createElement("div");
   count.className = "pw-replay-delta";
-  count.textContent = `${node.annotations.length} annotation${node.annotations.length === 1 ? "" : "s"} on this state`;
+  const noteCount = splitNotes(node.annotations).human.length;
+  count.textContent = `${noteCount} annotation${noteCount === 1 ? "" : "s"} on this state`;
   detail.appendChild(count);
   bar.appendChild(detail);
 
