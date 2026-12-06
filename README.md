@@ -245,7 +245,36 @@ for an agent working beside the analyst. The provider is any object with `attach
 `set_unlocked(cell_ids)` and `note_changed(annotation_id, text)`, and reports through `panel.chat_add`, `chat_live`, `chat_status`,
 `chat_config` and related methods; see `ChatProvider` in `provenance_widget/interfaces.py`. Cells carry lock icons (`lock_ui="cells"`) that
 choose what the agent may use. Steps and annotations of an AI agent get an `AI` badge; its annotations are edited and deleted in the step's inspector
-or in the chat, and are not part of the Annotations tab or the PDF.
+or in the chat. An agent's annotation is a suggestion until the analyst confirms it: only confirmed ones are part of the Annotations tab and
+the PDF (see below).
+
+### The analyst stays the author
+
+Five parts of the drawer keep the analyst in charge of an analysis an agent helps with. Each is optional for the provider: one that does not
+implement the method is simply not asked, and the matching control does nothing it cannot back.
+
+- **Framing.** The empty chat shows a "Before you start" card: a Question, the Assumptions, and Attach files (or drop files on the card).
+  Files are `.txt`, `.md`, `.markdown` or `.pdf`, at most 10 files of 10 MB each (checked in the browser and again in the panel), and a
+  file's name is reduced to letters, digits, spaces, `.`, `_`, `-`, `(` and `)` (at most 100 characters) before it is sent. After the first
+  message the card folds into a Context chip under the composer. The header's New conversation button starts a fresh one after a one-step
+  confirmation (not while the agent works). Provider methods: `set_framing(question, assumptions)`, `add_context_file(name, data)`,
+  `remove_context_file(name)` and `new_conversation()`; the provider answers with `panel.chat_set_framing({"question", "assumptions", "files"})`
+  and a file shows as "adding..." until that framing lists it. Uploaded files stay where the provider keeps them and may be sent to the
+  model provider when the agent reads them.
+- **Plan first.** A "Plan first" switch under the composer (shown when the provider reports `plan_first` through
+  `chat_config(..., plan_first=...)`) makes the agent answer with a plan, shown as an item with the role `plan` and a `state` (`open`,
+  `approved`, `replaced`): a card with Go and Change. Provider methods: `set_plan_first(on)` and `approve_plan(item_id)`.
+- **Decisions in the record.** Undo on the banner of an edited cell asks for an optional reason (a field with Undo and Cancel; Enter undoes,
+  Escape cancels) and the panel calls `undo_edit(cell_id, reason)`; a provider whose `undo_edit` takes the cell only still works. Keep is
+  unchanged.
+- **Suggestions and confirmation.** An agent's annotation shows as a "Suggestion" with a Confirm button, in the chat and in the inspector's
+  "Agent annotations" group. Confirming it (provider method `note_confirmed(annotation_id)`, source method `confirm_annotation(annotation_id)`;
+  `PmprovAdapter` keeps it in `note_confirmed.json` next to the database) adds it to the Annotations tab and the PDF as "Agent, confirmed
+  by <analyst>". The PDF names the author of every annotation. The Confirm button of the inspector works without a chat provider, and a
+  source without `confirm_annotation` confirms nothing.
+- **Since you left.** The provider can add an item with the role `summary` (`text`, `lines`, `since`, `ask`) when the analyst returns to a
+  notebook; it shows as a quiet card, and with `ask` it offers "Ask the agent for a summary", which sends a fixed question through the
+  normal send path.
 
 ## Export the annotations as a PDF
 
