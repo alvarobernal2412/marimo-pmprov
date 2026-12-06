@@ -1,14 +1,13 @@
 // The chat drawer: one host on document.body with its own shadow root, fixed at the right edge of the page, outside the sidebar the
 // panel lives in. marimo mounts the widget twice (desktop and mobile), so the visible mount owns the drawer and ownership can move;
 // the drawer is rebuilt from the traits then, and only the unsent text is kept outside them. The logic that needs no DOM is in
-// chat-items.ts and lock-set.ts (tested); this file builds and patches nodes. Text of the agent, of tools and of the analyst is only
-// ever put in with textContent or text nodes, never as markup.
+// chat-items.ts (tested); this file builds and patches nodes.
 import { startCellLocks, type CellLocks } from "./cell-locks";
-import { baseSet, cellName, clean, isUnlocked, knownCells, lockAll, settlePending, toggleCell, unlockAll, type PendingLocks } from "./lock-set";
+import { clean, isUnlocked, knownCells, lockAll, toggleCell, unlockAll } from "./lock-set";
 import {
-  ALL_LOCKED_EXPLANATION, canSend, followBottom, foldItems, foldSummary, itemSignature, lockSummary, mergeLive, modelLabel, newRequestId,
-  parseMarkdown, pendingIndicator, pickRoomTarget, shouldStartOpen, statusLabel, stepMark, storageKey,
-  type ChatConfig, type ChatItem, type ChatLive, type Entry, type Inline, type StepGroup,
+  canSend, followBottom, itemSignature, lockSummary, mergeLive, newRequestId, pickRoomTarget, shouldStartOpen, splitSegments,
+  statusLabel, storageKey,
+  type ChatConfig, type ChatItem, type ChatLive,
 } from "./chat-items";
 
 interface ChatModel {
@@ -19,124 +18,67 @@ interface ChatModel {
   off?(event: string, callback: () => void): void;
 }
 
-const WIDTH_PX = 380;
+const WIDTH_PX = 360;
 const HOST_ID = "pmprov-chat-host";
 // below marimo's toasts (z-index 100)
 const Z_INDEX = "40";
-const LINE_PX = 21; // 14 px text at 1.5
-const INPUT_MAX_PX = 8 * LINE_PX + 24; // about eight lines
 
 // The page's chat styles: the widget's own stylesheet is scoped to its shadow root and does not reach this one.
-const STYLES = `
-.wrap { --bg:#FFFFFF; --surface:#F3F4F6; --fg:#1F2328; --muted:#6B7280; --line:#E5E7EB; --accent:#2563EB; --accent-fg:#FFFFFF; --danger:#B42318;
-  --shadow:rgba(15, 23, 42, 0.12);
-  font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--fg); height: 100%; }
-.wrap[data-theme="dark"] { --bg:#1B1D21; --surface:#2A2D33; --fg:#E8EAED; --muted:#9AA0A6; --line:#3A3E45; --accent:#7AA7FF; --accent-fg:#0B1220;
-  --danger:#F97066; --shadow:rgba(0, 0, 0, 0.5); }
+const CSS = `
+.wrap { --bg:#F8FAFC; --fg:#0F172A; --muted:#64748B; --border:#E2E8F0; --card:#FFFFFF; --accent:#0EA5E9; --user:#E0F2FE; --deny:#B91C1C;
+  --code:#E2E8F0; --note-bg:#EDE9FE; --note-fg:#6D28D9;
+  font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; color: var(--fg); }
+.wrap[data-theme="dark"] { --bg:#0F172A; --fg:#F8FAFC; --muted:#94A3B8; --border:#334155; --card:#1E293B; --user:#0C4A6E; --deny:#FCA5A5;
+  --code:#334155; --note-bg:#4C1D95; --note-fg:#DDD6FE; }
 [hidden] { display: none !important; }
-button, textarea { font: inherit; color: inherit; }
-button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.input:focus-visible { outline: none; }
-svg { display: block; flex: 0 0 auto; }
-.drawer { pointer-events: auto; position: relative; width: ${WIDTH_PX}px; max-width: 100vw; height: 100%; box-sizing: border-box; display: flex;
-  flex-direction: column; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -8px 0 24px var(--shadow); }
-.handle { pointer-events: auto; position: absolute; right: 0; top: 40%; display: flex; align-items: center; justify-content: center; width: 36px;
-  height: 44px; cursor: pointer; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-right: none;
-  border-radius: 12px 0 0 12px; box-shadow: -4px 0 12px var(--shadow); }
-.handle:hover { color: var(--fg); }
-.head { display: flex; align-items: center; gap: 8px; padding: 12px 8px 8px 16px; flex: 0 0 auto; }
-.title { flex: 1 1 auto; font-weight: 600; }
-.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px;
-  background: transparent; color: var(--muted); cursor: pointer; }
-.icon-btn:hover { background: var(--surface); color: var(--fg); }
-.text-btn { border: none; border-radius: 8px; padding: 4px 12px; background: var(--surface); cursor: pointer; font-size: 13px; }
-.text-btn:hover { background: var(--line); }
-.text-btn.primary { background: var(--accent); color: var(--accent-fg); }
-.text-btn.danger { color: var(--danger); }
-.text-btn:disabled { opacity: 0.45; cursor: default; }
-.main { position: relative; flex: 1 1 auto; min-height: 0; }
-.list { height: 100%; box-sizing: border-box; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 16px; }
-.empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-  padding: 0 32px; text-align: center; pointer-events: none; }
-.empty-title { font-size: 16px; font-weight: 600; }
-.empty-note { font-size: 13px; color: var(--muted); }
-.msg { min-width: 0; overflow-wrap: anywhere; }
-.msg.user { align-self: flex-end; max-width: 85%; }
-.bubble { background: var(--surface); border-radius: 16px 16px 4px 16px; padding: 8px 12px; white-space: pre-wrap; }
-.agent p { margin: 0 0 8px; white-space: pre-wrap; }
-.agent > :last-child, .note-body > :last-child { margin-bottom: 0; }
-.h { font-weight: 600; }
-.agent ul, .agent ol, .note-body ul, .note-body ol { margin: 0 0 8px; padding-left: 24px; }
-.agent li, .note-body li { margin: 0 0 4px; }
-code.inline { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; background: var(--surface); border-radius: 4px; padding: 1px 4px; }
-.codeblock { margin: 8px 0; background: var(--surface); border-radius: 8px; overflow: hidden; }
-.code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 0 12px; font-size: 12px; color: var(--muted); }
-.copy { border: none; border-radius: 6px; padding: 0 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
-.copy:hover { background: var(--line); color: var(--fg); }
-pre { margin: 0; padding: 4px 12px 12px; overflow-x: auto; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
-.stopped { display: inline-block; margin-top: 4px; padding: 0 8px; border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 12px; }
-.fold { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 0; border: none; background: transparent; color: var(--muted);
-  cursor: pointer; text-align: left; font-size: 13px; }
-.fold:hover { color: var(--fg); }
-.fold-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fold-count { flex: 0 0 auto; opacity: 0.7; }
-.chev { transition: transform 0.15s; }
-.open > .fold .chev { transform: rotate(90deg); }
-.step-list { margin: 4px 0 0 4px; padding: 0 0 0 12px; border-left: 2px solid var(--surface); display: flex; flex-direction: column; gap: 4px; }
-.step { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--muted); }
-.step-text { min-width: 0; padding: 0; border: none; background: transparent; color: inherit; text-align: left; cursor: default; overflow-wrap: anywhere; }
-.step-text.link { cursor: pointer; }
-.step-text.link:hover { color: var(--fg); text-decoration: underline; }
-.tag { flex: 0 0 auto; padding: 0 8px; border-radius: 999px; background: var(--surface); font-size: 12px; }
-.tag.bad { color: var(--danger); }
-.more { flex: 0 0 auto; margin-left: auto; padding: 0 4px; border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; opacity: 0.8; }
-.more:hover { color: var(--fg); opacity: 1; }
-.step-detail { margin: 4px 0; padding: 8px; max-height: 200px; overflow: auto; border-radius: 8px; background: var(--surface); color: var(--fg);
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.spin { flex: 0 0 auto; width: 12px; height: 12px; box-sizing: border-box; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
-  animation: spin 0.8s linear infinite; }
-.dots { display: inline-flex; gap: 4px; padding: 8px 0; }
-.dots span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: bounce 1.2s ease-in-out infinite; }
-.dots span:nth-child(2) { animation-delay: 0.15s; }
-.dots span:nth-child(3) { animation-delay: 0.3s; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@keyframes bounce { 0%, 60%, 100% { opacity: 0.35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
-@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } .dots span { animation: none; opacity: 0.7; } .chev { transition: none; } }
-.notice { align-self: center; max-width: 90%; font-size: 12px; color: var(--muted); text-align: center; }
-.note-card { padding: 8px 12px; border-radius: 12px; background: var(--surface); }
-.note-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; min-height: 28px; }
-.note-label { flex: 1 1 auto; font-size: 12px; font-weight: 600; color: var(--muted); }
-.note-body p { margin: 0 0 8px; white-space: pre-wrap; }
-.mark { margin-top: 4px; font-size: 12px; color: var(--muted); }
-.confirm { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.confirm span { flex: 1 1 auto; }
-.edit { display: block; width: 100%; box-sizing: border-box; resize: none; overflow: hidden; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
-.row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.banner { margin: 0 16px 8px; padding: 8px 12px; border-radius: 8px; background: var(--surface); color: var(--danger); font-size: 13px; }
-.dock { flex: 0 0 auto; padding: 8px 16px 12px; }
-.composer { position: relative; background: var(--bg); border: 1px solid var(--line); border-radius: 16px; }
-.composer:focus-within { border-color: var(--accent); }
-.input { display: block; width: 100%; box-sizing: border-box; resize: none; border: none; outline: none; background: transparent; padding: 12px 48px 12px 16px;
-  line-height: ${LINE_PX}px; max-height: ${INPUT_MAX_PX}px; }
-.send { position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
-  border: none; border-radius: 50%; background: var(--accent); color: var(--accent-fg); cursor: pointer; }
-.send:disabled { opacity: 0.4; cursor: default; }
-.chips { position: relative; display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-.chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: none; border-radius: 999px; background: transparent; color: var(--muted);
-  cursor: pointer; font-size: 12px; }
-.chip:hover:not(:disabled), .chip[aria-expanded="true"] { background: var(--surface); color: var(--fg); }
-.chip:disabled { opacity: 0.55; cursor: default; }
-.pop { position: absolute; bottom: calc(100% + 4px); left: 0; right: 0; z-index: 1; box-sizing: border-box; padding: 8px;
-  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 8px 24px var(--shadow); font-size: 13px; }
-.pop-text { margin: 0 0 8px; color: var(--muted); }
-.pop-row { display: flex; gap: 8px; }
-.option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 8px; border: none; border-radius: 8px;
-  background: transparent; text-align: left; cursor: pointer; }
-.option:hover { background: var(--surface); }
-.option[aria-pressed="true"] { font-weight: 600; }
-.checklist { margin-top: 8px; max-height: 160px; overflow-y: auto; }
-.checklist label { display: flex; align-items: center; gap: 8px; padding: 4px 0; overflow-wrap: anywhere; }
-.checklist input:disabled { opacity: 0.55; }
+button, select, textarea { font: inherit; color: inherit; }
+.drawer { pointer-events: auto; width: ${WIDTH_PX}px; max-width: 100vw; height: 100%; box-sizing: border-box; display: flex; flex-direction: column;
+  background: var(--bg); border-left: 1px solid var(--border); box-shadow: -4px 0 12px rgba(15, 23, 42, 0.08); }
+.handle { pointer-events: auto; position: absolute; right: 0; top: 40%; writing-mode: vertical-rl; padding: 10px 6px; cursor: pointer;
+  background: var(--bg); border: 1px solid var(--border); border-right: none; border-radius: 8px 0 0 8px; }
+.head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.title { font-weight: 700; flex: 1 1 auto; }
+.model { max-width: 140px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); padding: 2px 4px; }
+.model:disabled { opacity: 0.55; }
+.close { border: none; background: transparent; cursor: pointer; font-size: 18px; line-height: 1; padding: 2px 6px; }
+.lock { font-size: 12px; color: var(--muted); padding: 4px 10px 0; flex: 0 0 auto; }
+.bulk { display: flex; gap: 6px; padding: 4px 10px 0; flex: 0 0 auto; }
+.bulk button { border: 1px solid var(--border); background: var(--card); border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px; }
+.bulk button:disabled, .checklist input:disabled { opacity: 0.55; cursor: default; }
+.checklist { margin: 4px 10px 0; padding: 4px 8px; max-height: 120px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--card); flex: 0 0 auto; font-size: 12px; }
+.checklist label { display: flex; gap: 6px; align-items: center; padding: 1px 0; overflow-wrap: anywhere; }
+.status { font-size: 12px; color: var(--muted); padding: 4px 10px; flex: 0 0 auto; }
+.status.error { color: var(--deny); }
+.list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.empty { color: var(--muted); font-style: italic; padding: 16px 12px; }
+.msg { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; background: var(--card); min-width: 0; overflow-wrap: anywhere; }
+.msg.user { background: var(--user); margin-left: 24px; }
+.msg.agent { margin-right: 24px; }
+.msg.live::after { content: "\\2026"; color: var(--muted); }
+.msg.notice { border-style: dashed; background: transparent; color: var(--muted); font-style: italic; text-align: center; }
+.msg.tool { padding: 3px 8px; font-size: 12px; background: transparent; }
+.msg.note { border-left: 4px solid var(--note-fg); }
+.line { white-space: pre-wrap; }
+.time { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
+code { background: var(--code); border-radius: 4px; padding: 0 3px; font-family: ui-monospace, monospace; font-size: 12px; }
+pre { background: var(--code); border-radius: 6px; padding: 6px 8px; margin: 4px 0; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 12px; white-space: pre; }
+.tool-row { display: flex; gap: 6px; align-items: baseline; cursor: default; }
+.tool-row.has-detail { cursor: pointer; }
+.tool-name { font-weight: 600; flex: 0 0 auto; }
+.tool-text { color: var(--muted); min-width: 0; }
+.denied { color: var(--deny); font-weight: 600; flex: 0 0 auto; }
+.msg.tool.is-denied { border-color: var(--deny); }
+.note-label { display: inline-block; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 999px; background: var(--note-bg); color: var(--note-fg); margin-bottom: 4px; }
+.mark { font-size: 11px; font-style: italic; color: var(--muted); margin-top: 4px; }
+.actions { display: flex; gap: 6px; margin-top: 6px; }
+.actions button, .send { border: 1px solid var(--border); background: var(--card); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+.send { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+.send.stop { background: var(--deny); border-color: var(--deny); }
+.send:disabled { opacity: 0.55; cursor: default; }
+.edit { width: 100%; box-sizing: border-box; min-height: 60px; resize: vertical; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 4px 6px; }
+.foot { display: flex; gap: 8px; align-items: flex-end; padding: 8px 10px; border-top: 1px solid var(--border); flex: 0 0 auto; }
+.input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; resize: none; height: 54px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); padding: 6px 8px; }
 `;
 
 // What the visible mount of the widget shares with the others (see armChatDrawer)
@@ -162,16 +104,10 @@ let owner: Mount | null = null;
 let drawer: Drawer | null = null;
 // the typed-but-unsent text: the one thing kept outside the traits, so that it survives an ownership move
 let draft = "";
-// what is unfolded in the list, kept at module level like the draft so that an ownership move does not close it: groups of steps (by
-// group id, so new steps do not close them) and steps whose raw call and result are shown
-const openGroups = new Set<string>();
-const openDetails = new Set<string>();
-
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 function div(className: string, tag = "div"): HTMLElement {
   const node = document.createElement(tag);
-  if (className) node.className = className;
+  node.className = className;
   return node;
 }
 
@@ -180,50 +116,6 @@ function button(label: string, className: string, onClick: () => void): HTMLButt
   b.type = "button";
   b.className = className;
   b.textContent = label;
-  b.addEventListener("click", onClick);
-  return b;
-}
-
-// A 16 px line icon from SVG path data (or a filled square for Stop)
-function icon(paths: string[], size = 16, filled = false): SVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("fill", filled ? "currentColor" : "none");
-  svg.setAttribute("stroke", filled ? "none" : "currentColor");
-  svg.setAttribute("stroke-width", "1.6");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  for (const d of paths) {
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", d);
-    svg.appendChild(path);
-  }
-  return svg;
-}
-
-const ICONS = {
-  send: ["M8 13V3", "M3.5 7.5 8 3l4.5 4.5"],
-  stop: ["M4.5 3.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"],
-  chevronRight: ["M6 4l4 4-4 4"],
-  chevronDown: ["M4.5 6.5 8 10l3.5-3.5"],
-  close: ["M4 4l8 8", "M12 4l-8 8"],
-  pencil: ["M10.5 3.5l2 2L6 12l-3 1 1-3 6.5-6.5z"],
-  trash: ["M3 4.5h10", "M6.5 4.5V3h3v1.5", "M4.5 4.5l.5 8h6l.5-8"],
-  chat: ["M3 4.5A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5v5a1.5 1.5 0 0 1-1.5 1.5H7l-3 2.5V11a1.5 1.5 0 0 1-1-1.5z"],
-  lock: ["M4 7.5h8v6H4z", "M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5"],
-  sparkle: ["M8 2.5 9.2 6.8 13.5 8 9.2 9.2 8 13.5 6.8 9.2 2.5 8 6.8 6.8z"],
-};
-
-function iconButton(name: keyof typeof ICONS, label: string, onClick: () => void): HTMLButtonElement {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "icon-btn";
-  b.title = label;
-  b.setAttribute("aria-label", label);
-  b.appendChild(icon(ICONS[name]));
   b.addEventListener("click", onClick);
   return b;
 }
@@ -243,78 +135,19 @@ function themeIsDark(): boolean {
   return matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-// A text area that grows with its text up to `maxPx`
-function autoGrow(field: HTMLTextAreaElement, maxPx: number): void {
-  field.style.height = "auto";
-  const wanted = field.scrollHeight;
-  field.style.height = `${Math.min(wanted, maxPx)}px`;
-  field.style.overflowY = wanted > maxPx ? "auto" : "hidden";
-}
-
-function inlineNodes(inlines: Inline[]): Node[] {
-  return inlines.map((part) => {
-    if (part.kind === "text") return document.createTextNode(part.text);
-    const node = document.createElement(part.kind === "bold" ? "strong" : part.kind === "italic" ? "em" : "code");
-    if (part.kind === "code") node.className = "inline";
-    node.textContent = part.text;
-    return node;
-  });
-}
-
-function codeBlock(lang: string, text: string): HTMLElement {
-  const block = div("codeblock");
-  const head = div("code-head");
-  const name = div("", "span");
-  name.textContent = lang;
-  const copy = button("Copy", "copy", () => {
-    const done = (label: string): void => {
-      copy.textContent = label;
-      setTimeout(() => (copy.textContent = "Copy"), 1500);
-    };
-    if (!navigator.clipboard) done("Copy failed"); // plain http on a remote host has no clipboard
-    else navigator.clipboard.writeText(text).then(() => done("Copied"), () => done("Copy failed"));
-  });
-  copy.setAttribute("aria-label", "Copy the code");
-  head.append(name, copy);
-  const pre = document.createElement("pre");
-  const code = document.createElement("code");
-  code.textContent = text;
-  pre.appendChild(code);
-  block.append(head, pre);
-  return block;
-}
-
-// Light Markdown as elements (the tree is chat-items.parseMarkdown); every piece of text goes in through textContent
-function renderMarkdown(into: HTMLElement, text: string): void {
-  for (const block of parseMarkdown(text)) {
-    if (block.kind === "code") {
-      into.appendChild(codeBlock(block.lang, block.text));
-    } else if (block.kind === "list") {
-      const list = document.createElement(block.ordered ? "ol" : "ul");
-      for (const inlines of block.items) {
-        const li = document.createElement("li");
-        li.append(...inlineNodes(inlines));
-        list.appendChild(li);
-      }
-      into.appendChild(list);
+// Text as plain text with line breaks, `code` spans and fenced blocks, all through textContent
+function renderText(into: HTMLElement, text: string): void {
+  for (const segment of splitSegments(text)) {
+    if (segment.kind === "text") {
+      const line = div("line", "span");
+      line.textContent = segment.text;
+      into.appendChild(line);
     } else {
-      const p = document.createElement("p");
-      if (block.kind === "heading") p.className = "h";
-      p.append(...inlineNodes(block.inlines));
-      into.appendChild(p);
+      const node = document.createElement(segment.kind === "code" ? "code" : "pre");
+      node.textContent = segment.text;
+      into.appendChild(node);
     }
   }
-}
-
-function scrollToCell(cellId: string): void {
-  document.querySelector(`.marimo-cell[data-cell-id="${CSS.escape(cellId)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
-}
-
-// The properties of an element's own style that the room made it change, so that closing the drawer puts back those and no others
-interface SavedProperty {
-  name: "width" | "position";
-  value: string;
-  priority: string;
 }
 
 function createDrawer(mount: Mount): Drawer {
@@ -325,135 +158,59 @@ function createDrawer(mount: Mount): Drawer {
   Object.assign(host.style, { position: "fixed", top: "0", right: "0", bottom: "0", zIndex: Z_INDEX, pointerEvents: "none" });
   const shadow = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = STYLES;
+  style.textContent = CSS;
   shadow.appendChild(style);
   const wrap = div("wrap");
+  wrap.style.height = "100%";
   shadow.appendChild(wrap);
 
-  const handle = document.createElement("button");
-  handle.type = "button";
-  handle.className = "handle";
+  const handle = button("Chat", "handle", () => setOpen(true));
   handle.title = "Open the chat";
-  handle.setAttribute("aria-label", "Open the chat");
-  handle.appendChild(icon(ICONS.chat, 18));
-  handle.addEventListener("click", () => setOpen(true));
   const panel = div("drawer", "section");
-  panel.setAttribute("aria-label", "Chat");
   wrap.append(handle, panel);
 
-  const status = (): string => ((model.get("chat_status") as { status?: string } | undefined)?.status ?? "idle");
-  const statusNote = (): string => ((model.get("chat_status") as { note?: string } | undefined)?.note ?? "");
-  const config = (): ChatConfig => (model.get("chat_config") as ChatConfig | undefined) ?? {};
-  const unlockedNow = (): string[] => (model.get("unlocked_cells") as string[] | undefined) ?? [];
+  const head = div("head");
+  const title = div("title", "span");
+  title.textContent = "Chat";
+  const modelPicker = document.createElement("select");
+  modelPicker.className = "model";
+  modelPicker.setAttribute("aria-label", "Model");
+  modelPicker.addEventListener("change", () => request("model", { name: modelPicker.value }));
+  const close = button("×", "close", () => setOpen(false));
+  close.title = "Close the chat";
+  close.setAttribute("aria-label", "Close the chat");
+  head.append(title, modelPicker, close);
+  const lock = div("lock");
+  const bulk = div("bulk");
+  const unlockAllButton = button("Unlock all", "", () => sendLocks(unlockAll(knownIds())));
+  const lockAllButton = button("Lock all", "", () => sendLocks(lockAll()));
+  bulk.append(unlockAllButton, lockAllButton);
+  const checklist = div("checklist");
+  checklist.setAttribute("role", "group");
+  checklist.setAttribute("aria-label", "Cells the agent may edit");
+  const statusLine = div("status");
+  const list = div("list");
+  const empty = div("empty");
+  const foot = div("foot");
+  const input = document.createElement("textarea");
+  input.className = "input";
+  input.placeholder = "Ask the agent (Enter sends, Shift+Enter for a new line)";
+  input.value = draft;
+  const send = button("Send", "send", onSendOrStop);
+  foot.append(input, send);
+  panel.append(head, lock, bulk, checklist, statusLine, list, empty, foot);
 
   function request(kind: string, extra: Record<string, unknown> = {}): void {
     model.set("chat_request", { id: newRequestId(), kind, ...extra });
     model.save_changes();
   }
 
-  // ---- header ----
-  const head = div("head");
-  const title = div("title", "span");
-  title.textContent = "Chat";
-  const close = iconButton("close", "Close the chat", () => setOpen(false));
-  head.append(title, close);
-
-  // ---- the list and its empty state ----
-  const main = div("main");
-  const list = div("list");
-  const empty = div("empty");
-  const emptyTitle = div("empty-title");
-  emptyTitle.textContent = "How can I help with your analysis?";
-  const emptyNote = div("empty-note");
-  empty.append(emptyTitle, emptyNote);
-  main.append(list, empty);
-
-  // ---- the composer, with the model and lock chips under it ----
-  const banner = div("banner");
-  banner.setAttribute("role", "alert");
-  const dock = div("dock");
-  const composer = div("composer");
-  const input = document.createElement("textarea");
-  input.className = "input";
-  input.rows = 1;
-  input.placeholder = "Ask the agent";
-  input.setAttribute("aria-label", "Message to the agent");
-  input.value = draft;
-  const send = document.createElement("button");
-  send.type = "button";
-  send.className = "send";
-  send.addEventListener("click", onSendOrStop);
-  composer.append(input, send);
-
-  const chips = div("chips");
-  const modelWrap = div("chip-wrap");
-  const modelChip = document.createElement("button");
-  modelChip.type = "button";
-  modelChip.className = "chip";
-  modelChip.setAttribute("aria-haspopup", "true");
-  modelChip.addEventListener("click", () => togglePopover("model"));
-  const modelPop = div("pop");
-  modelWrap.append(modelChip, modelPop);
-  const lockWrap = div("chip-wrap");
-  const lockChip = document.createElement("button");
-  lockChip.type = "button";
-  lockChip.className = "chip";
-  lockChip.setAttribute("aria-haspopup", "dialog");
-  lockChip.addEventListener("click", () => togglePopover("lock"));
-  const lockPop = div("pop");
-  lockPop.setAttribute("role", "dialog");
-  lockPop.setAttribute("aria-label", "Cell locks");
-  const lockText = div("pop-text");
-  const lockRow = div("pop-row");
-  const unlockAllButton = button("Unlock all", "text-btn", () => sendLocks(unlockAll(knownIds())));
-  const lockAllButton = button("Lock all", "text-btn", () => sendLocks(lockAll()));
-  lockRow.append(unlockAllButton, lockAllButton);
-  const checklist = div("checklist");
-  checklist.setAttribute("role", "group");
-  checklist.setAttribute("aria-label", "Cells the agent may edit");
-  lockPop.append(lockText, lockRow, checklist);
-  lockWrap.append(lockChip, lockPop);
-  chips.append(modelWrap, lockWrap);
-  dock.append(composer, chips);
-  panel.append(head, main, banner, dock);
-
-  // ---- popovers: one open at a time; a click elsewhere or Escape closes it ----
-  let popover: "model" | "lock" | null = null;
-  function showPopover(): void {
-    modelPop.hidden = popover !== "model";
-    lockPop.hidden = popover !== "lock";
-    modelChip.setAttribute("aria-expanded", String(popover === "model"));
-    lockChip.setAttribute("aria-expanded", String(popover === "lock"));
-  }
-  function togglePopover(which: "model" | "lock"): void {
-    popover = popover === which ? null : which;
-    showPopover();
-  }
-  const onOutside = (event: Event): void => {
-    if (popover && !event.composedPath().some((n) => n === modelWrap || n === lockWrap)) {
-      popover = null;
-      showPopover();
-    }
-  };
-  const onEscape = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && popover) {
-      popover = null;
-      showPopover();
-    }
-  };
-  document.addEventListener("pointerdown", onOutside);
-  document.addEventListener("keydown", onEscape);
-
   // ---- cell locks: icons on the page's cells (cell-locks.ts), or a checklist when the page has no cell elements ----
+  const unlockedNow = (): string[] => (model.get("unlocked_cells") as string[] | undefined) ?? [];
   const knownIds = (): string[] => knownCells((config().cells ?? []).map((c) => c.id), locks?.pageIds() ?? []);
-  // The set last asked for stays the base of the next click until the provider echoes it (see lock-set.baseSet)
-  let pendingLocks: PendingLocks | null = null;
-  const currentLocks = (): readonly string[] => baseSet(unlockedNow(), pendingLocks, Date.now());
   function sendLocks(ids: string[]): void {
     if (!canSend(status())) return;
-    const next = clean(ids, knownIds());
-    pendingLocks = { ids: next, at: Date.now() };
-    request("locks", { cell_ids: next });
+    request("locks", { cell_ids: clean(ids, knownIds()) });
   }
   let locks: CellLocks | null = null;
   let iconsAvailable: boolean | null = null; // null: still looking for the cells
@@ -462,8 +219,7 @@ function createDrawer(mount: Mount): Drawer {
     if (wantIcons && !locks) {
       locks = startCellLocks({
         state: () => ({ unlocked: unlockedNow(), busy: !canSend(status()) }),
-        label: (id) => cellName(config().cells, id),
-        onToggle: (id) => sendLocks(toggleCell(currentLocks(), knownIds(), id)),
+        onToggle: (id) => sendLocks(toggleCell(unlockedNow(), knownIds(), id)),
         onAvailability: (available) => {
           iconsAvailable = available;
           renderLocks();
@@ -482,17 +238,7 @@ function createDrawer(mount: Mount): Drawer {
     const cfg = config();
     const cellsMode = cfg.lock_ui === "cells";
     const busy = !canSend(status());
-    const summary = lockSummary(cfg, unlockedNow());
-    lockChip.hidden = summary === "";
-    if (summary === "" && popover === "lock") {
-      popover = null;
-      showPopover();
-    }
-    lockChip.replaceChildren(icon(ICONS.lock, 14), document.createTextNode(summary), icon(ICONS.chevronDown, 12));
-    lockText.textContent = cellsMode
-      ? `${summary}. The agent can edit only the unlocked ones.`
-      : cfg.lock_ui === "all_locked" ? ALL_LOCKED_EXPLANATION : "";
-    lockRow.hidden = !cellsMode;
+    bulk.hidden = !cellsMode;
     unlockAllButton.disabled = busy;
     lockAllButton.disabled = busy;
     const showList = cellsMode && iconsAvailable === false && (cfg.cells ?? []).length > 0;
@@ -512,7 +258,7 @@ function createDrawer(mount: Mount): Drawer {
         box.type = "checkbox";
         box.dataset.cellId = cell.id;
         box.addEventListener("change", () => {
-          sendLocks(toggleCell(currentLocks(), knownIds(), cell.id));
+          sendLocks(toggleCell(unlockedNow(), knownIds(), cell.id));
           box.checked = isUnlocked(unlockedNow(), cell.id); // the icon of the page follows the echo, so does this box
         });
         const text = div("", "span");
@@ -528,22 +274,14 @@ function createDrawer(mount: Mount): Drawer {
     }
   }
 
-  // ---- the composer ----
-  function renderSend(): void {
-    const idle = canSend(status());
-    send.replaceChildren(idle ? icon(ICONS.send, 16) : icon(ICONS.stop, 14, true));
-    const label = idle ? "Send" : status() === "stopping" ? "Stopping" : "Stop";
-    send.title = label;
-    send.setAttribute("aria-label", label);
-    send.disabled = idle ? input.value.trim() === "" : status() === "stopping";
-  }
+  const status = (): string => ((model.get("chat_status") as { status?: string } | undefined)?.status ?? "idle");
+  const config = (): ChatConfig => (model.get("chat_config") as ChatConfig | undefined) ?? {};
+
   function doSend(): void {
     const text = input.value.trim();
     if (!text || !canSend(status())) return;
     input.value = "";
     draft = "";
-    autoGrow(input, INPUT_MAX_PX);
-    renderSend();
     stick = true;
     request("send", { text });
   }
@@ -553,9 +291,6 @@ function createDrawer(mount: Mount): Drawer {
   }
   input.addEventListener("input", () => {
     draft = input.value;
-    autoGrow(input, INPUT_MAX_PX);
-    renderSend();
-    if (stick) list.scrollTop = list.scrollHeight; // the list got shorter or longer under the composer
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -570,294 +305,149 @@ function createDrawer(mount: Mount): Drawer {
     stick = followBottom(list.scrollTop, list.clientHeight, list.scrollHeight);
   });
   const nodes = new Map<string, { sig: string; node: HTMLElement }>();
-
-  const keyed = <T extends HTMLElement>(el: T, key: string): T => {
-    el.dataset.focus = key;
-    return el;
-  };
-  // Rebuild a node's content and give focus back to the control that had it (found again by its data-focus key), or to `focusKey`
-  // when the control that had it is gone; so that a keyboard user is not thrown to the start of the page by a refill.
-  function refill(node: HTMLElement, fill: () => void, focusKey?: string): void {
-    const active = shadow.activeElement as HTMLElement | null;
-    const had = active && node.contains(active) ? active.dataset.focus ?? "" : "";
-    fill();
-    for (const k of [had, focusKey ?? ""]) {
-      const target = k ? node.querySelector<HTMLElement>(`[data-focus="${k}"]`) : null;
-      if (target) {
-        target.focus();
-        return;
-      }
-    }
-  }
-
-  function fillGroup(node: HTMLElement, group: StepGroup, live: boolean): void {
-    node.textContent = "";
-    const open = openGroups.has(group.id);
-    node.className = `steps${open ? " open" : ""}`;
-    const fold = document.createElement("button");
-    fold.type = "button";
-    fold.className = "fold";
-    fold.setAttribute("aria-expanded", String(open));
-    fold.dataset.focus = "fold";
-    const text = div("fold-text", "span");
-    if (live) {
-      fold.appendChild(div("spin", "span"));
-      text.textContent = statusLabel(status(), statusNote());
-      fold.appendChild(text);
-      const count = div("fold-count", "span");
-      count.textContent = `${group.steps.length} ${group.steps.length === 1 ? "step" : "steps"}`;
-      fold.appendChild(count);
-    } else {
-      text.textContent = foldSummary(group);
-      fold.appendChild(text);
-    }
-    fold.appendChild(icon(ICONS.chevronRight, 12));
-    fold.lastElementChild?.classList.add("chev");
-    fold.addEventListener("click", () => {
-      if (openGroups.has(group.id)) openGroups.delete(group.id);
-      else openGroups.add(group.id);
-      renderList();
-    });
-    node.appendChild(fold);
-    if (!open) return;
-    const steps = div("step-list");
-    for (const step of group.steps) {
-      const row = div("step");
-      const cellId = step.cell_id;
-      const label = cellId
-        ? button(step.text, "step-text link", () => scrollToCell(cellId))
-        : div("step-text", "span");
-      if (!cellId) label.textContent = step.text;
-      else {
-        label.title = "Show the cell";
-        label.dataset.focus = `cell:${step.id}`;
-      }
-      row.appendChild(label);
-      const mark = stepMark(step);
-      if (mark) {
-        const tag = div("tag bad", "span");
-        tag.textContent = mark;
-        row.appendChild(tag);
-      }
-      steps.appendChild(row);
-      if (step.detail) {
-        const shown = openDetails.has(step.id);
-        const more = button(shown ? "Hide details" : "Details", "more", () => {
-          if (openDetails.has(step.id)) openDetails.delete(step.id);
-          else openDetails.add(step.id);
-          renderList();
-        });
-        more.setAttribute("aria-expanded", String(shown));
-        more.setAttribute("aria-label", `${shown ? "Hide" : "Show"} details of ${step.text}`);
-        more.dataset.focus = `more:${step.id}`;
-        row.appendChild(more);
-        if (shown) {
-          const raw = div("step-detail");
-          raw.textContent = step.detail;
-          steps.appendChild(raw);
-        }
-      }
-    }
-    node.appendChild(steps);
-  }
-
-  function fillDots(node: HTMLElement): void {
-    node.textContent = "";
-    node.className = "msg agent";
-    node.setAttribute("role", "status");
-    node.setAttribute("aria-label", "The agent is starting");
-    const dots = div("dots");
-    dots.append(div("", "span"), div("", "span"), div("", "span"));
-    node.appendChild(dots);
-  }
+  const expanded = new Set<string>(); // tool lines whose detail is open
 
   function fillItem(node: HTMLElement, item: ChatItem): void {
     node.textContent = "";
-    node.className = `msg ${item.role}`;
-    node.title = item.time || "";
-    if (item.role === "user") {
-      const bubble = div("bubble");
-      bubble.textContent = item.text;
-      node.appendChild(bubble);
-    } else if (item.role === "notice") {
-      node.className = "notice";
-      node.textContent = item.text;
-    } else if (item.role === "note") {
-      fillNote(node, item);
-    } else {
-      renderMarkdown(node, item.text);
-      if (item.role === "agent" && item.detail === "interrupted") {
-        const tag = div("stopped", "span");
-        tag.textContent = "stopped";
-        node.appendChild(tag);
+    node.className = `msg ${item.role}${item.live ? " live" : ""}${item.role === "tool" && item.allowed === false ? " is-denied" : ""}`;
+    if (item.role === "tool") {
+      const row = div("tool-row");
+      const name = div("tool-name", "span");
+      name.textContent = item.tool ?? "tool";
+      const text = div("tool-text", "span");
+      text.textContent = item.text;
+      row.append(name, text);
+      if (item.allowed === false) {
+        const denied = div("denied", "span");
+        denied.textContent = "denied";
+        row.appendChild(denied);
+      }
+      node.appendChild(row);
+      if (item.detail) {
+        row.classList.add("has-detail");
+        const detail = document.createElement("pre");
+        detail.textContent = item.detail;
+        detail.hidden = !expanded.has(item.id);
+        row.addEventListener("click", () => {
+          if (expanded.has(item.id)) expanded.delete(item.id);
+          else expanded.add(item.id);
+          detail.hidden = !expanded.has(item.id);
+        });
+        node.appendChild(detail);
+      }
+      return;
+    }
+    if (item.role === "note") {
+      const label = div("note-label", "span");
+      label.textContent = "Note";
+      node.appendChild(label);
+    }
+    const body = div("body");
+    renderText(body, item.text);
+    node.appendChild(body);
+    if (item.role === "note") {
+      if (item.detail) {
+        const mark = div("mark");
+        mark.textContent = item.detail;
+        node.appendChild(mark);
+      }
+      if (item.annotation_id && model.get("mode") !== "reviewer") {
+        const actions = div("actions");
+        const annotationId = item.annotation_id;
+        actions.append(
+          button("Edit", "", () => editNote(node, item, annotationId)),
+          button("Delete", "", () => request("note_delete", { annotation_id: annotationId })),
+        );
+        node.appendChild(actions);
       }
     }
-  }
-
-  function noteCard(): { card: HTMLElement; actions: HTMLElement } {
-    const card = div("note-card");
-    const headRow = div("note-head");
-    const label = div("note-label", "span");
-    label.textContent = "Annotation";
-    headRow.appendChild(label);
-    card.appendChild(headRow);
-    return { card, actions: headRow };
-  }
-
-  function fillNote(node: HTMLElement, item: ChatItem): void {
-    const { card, actions } = noteCard();
-    const annotationId = item.annotation_id;
-    if (annotationId && model.get("mode") !== "reviewer") {
-      actions.append(
-        keyed(iconButton("pencil", "Edit the annotation", () => editNote(node, item, annotationId)), "note-edit"),
-        keyed(iconButton("trash", "Delete the annotation", () => confirmDelete(node, item, annotationId)), "note-delete"),
-      );
+    if (item.time && item.role !== "notice") {
+      const time = div("time", "span");
+      time.textContent = item.time;
+      node.appendChild(time);
     }
-    const body = div("note-body");
-    renderMarkdown(body, item.text);
-    card.appendChild(body);
-    if (item.detail) {
-      const mark = div("mark");
-      mark.textContent = item.detail;
-      card.appendChild(mark);
-    }
-    node.appendChild(card);
   }
 
   function editNote(node: HTMLElement, item: ChatItem, annotationId: string): void {
     node.textContent = "";
-    const { card } = noteCard();
     const field = document.createElement("textarea");
     field.className = "edit";
-    field.rows = 1;
     field.value = item.text;
-    field.setAttribute("aria-label", "Annotation text");
-    field.addEventListener("input", () => autoGrow(field, 12 * LINE_PX));
-    const row = div("row");
-    row.append(
-      button("Cancel", "text-btn", () => refill(node, () => fillItem(node, item), "note-edit")),
-      button("Save", "text-btn primary", () => {
+    field.setAttribute("aria-label", "Note text");
+    const actions = div("actions");
+    actions.append(
+      button("Save", "", () => {
         const text = field.value.trim();
-        if (text && text !== item.text) request("note_edit", { annotation_id: annotationId, text });
-        else refill(node, () => fillItem(node, item), "note-edit"); // nothing changed: just close the editor
+        if (text) request("note_edit", { annotation_id: annotationId, text });
+        else fillItem(node, item);
       }),
+      button("Cancel", "", () => fillItem(node, item)),
     );
-    card.append(field, row);
-    node.appendChild(card);
-    autoGrow(field, 12 * LINE_PX);
+    node.append(field, actions);
     field.focus();
   }
 
-  // asks once, inside the card
-  function confirmDelete(node: HTMLElement, item: ChatItem, annotationId: string): void {
-    node.textContent = "";
-    const { card } = noteCard();
-    const body = div("note-body");
-    renderMarkdown(body, item.text);
-    const ask = div("confirm");
-    const question = div("", "span");
-    question.textContent = "Delete this annotation?";
-    ask.append(
-      question,
-      keyed(button("Cancel", "text-btn", () => refill(node, () => fillItem(node, item), "note-delete")), "confirm-cancel"),
-      button("Delete", "text-btn danger", () => request("note_delete", { annotation_id: annotationId })),
-    );
-    card.append(body, ask);
-    ask.style.marginTop = "8px";
-    node.appendChild(card);
-    node.querySelector<HTMLElement>('[data-focus="confirm-cancel"]')?.focus(); // the safe choice is where the keyboard lands
-  }
-
   function renderList(): void {
-    const merged = mergeLive((model.get("chat_items") as ChatItem[] | undefined) ?? [], model.get("chat_live") as ChatLive | undefined)
-      .filter((item) => !(item.live && !item.text)); // a reply with no text yet shows as the dots
-    const entries = foldItems(merged);
-    const pending = pendingIndicator(entries, status());
-    const last = entries[entries.length - 1];
-    const liveGroup = pending === "group" && last?.kind === "steps" ? last.id : "";
-    const liveNote = liveGroup ? `${status()}|${statusNote()}` : "";
-
-    const wanted: { key: string; sig: string; fill: (node: HTMLElement) => void }[] = entries.map((entry: Entry) => {
-      if (entry.kind === "steps") {
-        const live = entry.id === liveGroup;
-        const sig = JSON.stringify([
-          "steps", entry.steps.map(itemSignature), live, live ? liveNote : "", openGroups.has(entry.id), entry.steps.map((s) => openDetails.has(s.id)),
-        ]);
-        return { key: entry.id, sig, fill: (node) => fillGroup(node, entry, live) };
-      }
-      const item = entry.item;
-      const sig = JSON.stringify([itemSignature(item), model.get("mode") === "reviewer"]);
-      return { key: item.id, sig, fill: (node) => fillItem(node, item) };
-    });
-    if (pending === "dots") wanted.push({ key: "__pending__", sig: "dots", fill: fillDots });
-
+    const merged = mergeLive((model.get("chat_items") as ChatItem[] | undefined) ?? [], model.get("chat_live") as ChatLive | undefined);
     const seen = new Set<string>();
-    wanted.forEach(({ key, sig, fill }, index) => {
-      seen.add(key);
-      let entry = nodes.get(key);
+    merged.forEach((item, index) => {
+      seen.add(item.id);
+      const sig = itemSignature(item);
+      let entry = nodes.get(item.id);
       if (!entry) {
         entry = { sig, node: div("msg") };
-        fill(entry.node);
-        nodes.set(key, entry);
-      } else if (entry.sig !== sig) {
+        fillItem(entry.node, item);
+        nodes.set(item.id, entry);
+      } else if (entry.sig !== sig || entry.node.classList.contains("live") !== Boolean(item.live)) {
         entry.sig = sig;
-        const node = entry.node;
-        refill(node, () => fill(node));
+        fillItem(entry.node, item);
       }
       const at = list.children[index];
       if (at !== entry.node) list.insertBefore(entry.node, at ?? null);
     });
-    for (const [key, entry] of nodes) {
-      if (seen.has(key)) continue;
+    for (const [id, entry] of nodes) {
+      if (seen.has(id)) continue;
       entry.node.remove();
-      nodes.delete(key);
+      nodes.delete(id);
     }
-    empty.hidden = wanted.length > 0;
+    empty.hidden = merged.length > 0;
     if (stick) list.scrollTop = list.scrollHeight;
   }
 
-  // ---- the model chip, the empty state, the locks ----
   function renderHeader(): void {
     const cfg = config();
-    emptyNote.textContent = cfg.notice ?? "";
-    emptyNote.hidden = !cfg.notice;
+    empty.textContent = cfg.notice ?? "";
     const models = cfg.models ?? [];
-    modelWrap.hidden = models.length === 0;
-    const current = cfg.model ?? models[0] ?? "";
-    modelChip.replaceChildren(icon(ICONS.sparkle, 14), document.createTextNode(modelLabel(current)), icon(ICONS.chevronDown, 12));
-    modelPop.textContent = "";
-    for (const name of models) {
-      const option = document.createElement("button");
-      option.type = "button";
-      option.className = "option";
-      option.setAttribute("aria-pressed", String(name === current));
-      const text = div("", "span");
-      text.textContent = modelLabel(name);
-      option.appendChild(text);
-      if (name === current) option.appendChild(icon(["M3.5 8.5 6.5 11.5 12.5 5"], 14));
-      option.addEventListener("click", () => {
-        popover = null;
-        showPopover();
-        if (name !== current) request("model", { name });
-      });
-      modelPop.appendChild(option);
+    modelPicker.hidden = models.length === 0;
+    if (modelPicker.dataset.models !== models.join("\n")) {
+      modelPicker.dataset.models = models.join("\n");
+      modelPicker.textContent = "";
+      for (const name of models) {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        modelPicker.appendChild(option);
+      }
     }
-    pendingLocks = settlePending(unlockedNow(), pendingLocks);
+    if (cfg.model !== undefined) modelPicker.value = cfg.model;
+    const unlocked = (model.get("unlocked_cells") as string[] | undefined) ?? [];
+    const summary = lockSummary(cfg, unlocked);
+    lock.textContent = summary;
+    lock.hidden = summary === "";
     syncLocks();
   }
 
   function renderStatus(): void {
-    const current = status();
-    const busy = !canSend(current);
-    banner.hidden = current !== "error";
-    if (current === "error") banner.textContent = statusLabel(current, statusNote());
-    modelChip.disabled = busy;
-    if (busy && popover === "model") {
-      popover = null;
-      showPopover();
-    }
-    renderSend();
-    renderList();
+    const state = (model.get("chat_status") as { status?: string; note?: string } | undefined) ?? {};
+    const current = state.status ?? "idle";
+    const label = statusLabel(current, state.note ?? "");
+    statusLine.textContent = label;
+    statusLine.hidden = label === "";
+    statusLine.className = `status${current === "error" ? " error" : ""}`;
+    modelPicker.disabled = !canSend(current);
+    send.textContent = canSend(current) ? "Send" : "Stop";
+    send.className = `send${canSend(current) ? "" : " stop"}`;
+    send.disabled = current === "stopping";
     locks?.refresh();
     renderLocks();
   }
@@ -865,24 +455,18 @@ function createDrawer(mount: Mount): Drawer {
   // ---- open and closed, and the room it takes from the page ----
   const key = storageKey(location.pathname, location.search);
   let open = shouldStartOpen(readStored(key), ((model.get("chat_items") as unknown[] | undefined) ?? []).length);
-  let saved: { el: HTMLElement; props: SavedProperty[] }[] = [];
+  let saved: { el: HTMLElement; style: string | null }[] = [];
   let roomRun = 0;
 
   function restoreRoom(): void {
-    for (const { el, props } of saved) {
-      for (const { name, value, priority } of props) {
-        if (value === "") el.style.removeProperty(name);
-        else el.style.setProperty(name, value, priority);
-      }
+    for (const { el, style } of saved) {
+      if (style === null) el.removeAttribute("style");
+      else el.setAttribute("style", style);
     }
     saved = [];
   }
   function narrow(el: HTMLElement, positioned: boolean): void {
-    const names: SavedProperty["name"][] = positioned ? ["position", "width"] : ["width"];
-    saved.push({
-      el,
-      props: names.map((name) => ({ name, value: el.style.getPropertyValue(name), priority: el.style.getPropertyPriority(name) })),
-    });
+    saved.push({ el, style: el.getAttribute("style") });
     if (positioned) el.style.position = "relative";
     el.style.width = `calc(100% - ${WIDTH_PX}px)`;
   }
@@ -919,7 +503,6 @@ function createDrawer(mount: Mount): Drawer {
       // the notebook just does not remember
     }
     show();
-    if (open) input.focus();
   }
   function show(): void {
     panel.hidden = !open;
@@ -928,7 +511,6 @@ function createDrawer(mount: Mount): Drawer {
     if (open) {
       stick = true;
       list.scrollTop = list.scrollHeight;
-      autoGrow(input, INPUT_MAX_PX);
     }
   }
 
@@ -943,11 +525,11 @@ function createDrawer(mount: Mount): Drawer {
   window.addEventListener("resize", onResize);
 
   applyTheme();
-  showPopover();
   renderHeader();
   renderStatus();
-  document.body.appendChild(host);
+  renderList();
   show();
+  document.body.appendChild(host);
 
   return {
     mount,
@@ -962,8 +544,6 @@ function createDrawer(mount: Mount): Drawer {
       restoreRoom();
       themeObserver.disconnect();
       window.removeEventListener("resize", onResize);
-      document.removeEventListener("pointerdown", onOutside);
-      document.removeEventListener("keydown", onEscape);
       locks?.stop(); // the icons live and die with the drawer's owner
       locks = null;
       draft = input.value;
@@ -998,10 +578,8 @@ function stopMount(mount: Mount): void {
   reconcile();
 }
 
-// Started by every mount of the widget; returns what stops this mount. Only the owning mount shows the drawer. Without a chat provider
-// (`chat_enabled` false) nothing is armed: no observer, no timer, no listener.
+// Started by every mount of the widget; returns what stops this mount. Only the owning mount shows the drawer.
 export function armChatDrawer(model: ChatModel, el: HTMLElement, root: HTMLElement): () => void {
-  if (!model.get("chat_enabled")) return () => {};
   const mount: Mount = { model, el, root, stopped: false, wasConnected: false, stop };
   mounts.add(mount);
   const ifOwner = (update: (d: Drawer) => void) => (): void => {
