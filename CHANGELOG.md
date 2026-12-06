@@ -16,6 +16,11 @@
   thread. Items are messages of the analyst and of the agent, the tool calls of one turn folded into one line ("Worked through 8 steps", with a
   spinner and the current action while the agent works; opened, one short line per step, refused and failed ones marked and counted, the
   raw call a click further), notices and annotations. Without `chat=` the panel is as before and no drawer appears.
+- **Edits of the agent are marked in the cell.** A cell the agent changed shows a banner above its code, "Edited by the agent" with the
+  removed and added lines (a compact diff), or "Added by the agent", with Keep and Undo, and a thin accent bar on its left edge until the
+  analyst decides; both wait while the agent works. The provider lists the pending edits with `panel.chat_set_cell_edits(edits)` (the
+  `cell_edits` trait, `{cell_id, kind, before, after}` entries); the buttons send the request kinds `edit_keep` and `edit_undo`, which
+  call the optional provider methods `keep_edit(cell_id)` and `undo_edit(cell_id)`. App mode has no code editors and shows nothing.
 - **Lock icons on the cells.** With `lock_ui` set to `cells` in `chat_config`, every cell of the notebook gets a small lock icon that
   opens or locks it for the agent, and the drawer offers Unlock all and Lock all. Cells are locked unless unlocked. When the page shows
   no cell to put icons on, a checklist of the cells in the drawer does the same. `all_locked` shows one line saying that all cells are

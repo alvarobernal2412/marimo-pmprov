@@ -7,7 +7,7 @@ from provenance_widget.interfaces import EmptyProvenanceSource
 from provenance_widget.mock_source import MockProvenanceSource
 from provenance_widget.widget import ProvenancePanel
 
-CHAT_TRAITS = ("chat_items", "chat_live", "chat_status", "chat_config", "chat_request", "unlocked_cells")
+CHAT_TRAITS = ("chat_items", "chat_live", "chat_status", "chat_config", "chat_request", "unlocked_cells", "cell_edits")
 
 
 class FakeProvider:
@@ -227,7 +227,7 @@ def test_note_delete_removes_the_annotation_tells_the_provider_and_replaces_the_
     assert provider.of("note_changed") == [("note_changed", "n1", None)]
     replaced = panel.widget.chat_items[0]
     assert replaced["id"] == "i1" and replaced["role"] == "notice"
-    assert replaced["text"] == "note deleted by the analyst"
+    assert replaced["text"] == "annotation deleted by the analyst"
 
 
 def test_reviewers_cannot_edit_or_delete_notes_through_the_chat():
@@ -256,3 +256,134 @@ def test_a_locks_request_reaches_the_provider_and_the_echo_sets_the_trait():
     panel.widget.chat_request = {"id": "l2", "kind": "locks", "cell_ids": []}  # lock all
     assert provider.of("set_unlocked")[-1] == ("set_unlocked", [])
     assert panel.widget.unlocked_cells == []
+
+
+def test_a_note_edited_in_the_inspector_reaches_the_provider_and_the_chat_item():
+    panel, provider, source = _panel_with_a_note()
+    panel.update_annotation("n1", {"annotationId": "n1", "title": "t", "note": "from the inspector", "tags": []})
+    panel.wait_for_persistence(5)
+    assert provider.of("note_changed") == [("note_changed", "n1", "from the inspector")]
+    patched = panel.widget.chat_items[0]
+    assert patched["text"] == "from the inspector" and patched["detail"] == "edited by the analyst"
+    assert panel.widget.chat_items[1]["id"] == "i2"
+
+
+def test_a_note_deleted_in_the_inspector_reaches_the_provider_and_the_chat_item():
+    panel, provider, source = _panel_with_a_note()
+    panel.remove_annotation("n1")
+    panel.wait_for_persistence(5)
+    assert source.removed == ["n1"]
+    assert provider.of("note_changed") == [("note_changed", "n1", None)]
+    replaced = panel.widget.chat_items[0]
+    assert replaced["role"] == "notice" and replaced["text"] == "annotation deleted by the analyst"
+
+
+def test_an_inspector_edit_of_a_note_that_is_not_in_the_chat_does_not_call_the_provider():
+    panel, provider, source = _panel_with_a_note()
+    panel.update_annotation("other", {"annotationId": "other", "note": "mine", "tags": []})
+    panel.remove_annotation("other")
+    panel.wait_for_persistence(5)
+    assert provider.of("note_changed") == []
+
+
+def test_a_chat_edit_of_a_note_not_yet_in_the_tree_does_not_wipe_its_tags():
+    source = RecordingSource()
+    provider = FakeProvider()
+    panel = ProvenancePanel(source=source, chat=provider)  # the tree knows nothing of n9 yet
+    panel.chat_set_items([item("i9", "old", "note", annotation_id="n9")])
+    panel.widget.chat_request = {"id": "e9", "kind": "note_edit", "annotation_id": "n9", "text": "new"}
+    panel.wait_for_persistence(5)
+    [(annotation_id, annotation)] = source.updated
+    assert annotation_id == "n9" and annotation["note"] == "new"
+    assert "tags" not in annotation  # absent means unchanged, an empty list would clear them
+
+
+def test_a_provider_that_fails_to_follow_an_inspector_change_does_not_block_the_source_write():
+    class Broken(FakeProvider):
+        def note_changed(self, annotation_id, text):
+            raise OSError("conversation file is locked")
+
+    source = RecordingSource()
+    panel = ProvenancePanel(source=source, chat=Broken())
+    panel.widget.tree = {"rootId": "s1", "nodes": {"s1": {"stateId": "s1", "annotations": [
+        {"annotationId": "n1", "title": "old", "note": "old text", "tags": [], "artifacts": []},
+        {"annotationId": "n2", "title": "two", "note": "two", "tags": [], "artifacts": []},
+    ]}}}
+    panel.chat_set_items([item("i1", "old text", "note", annotation_id="n1"), item("i2", "two", "note", annotation_id="n2")])
+    panel.update_annotation("n1", {"annotationId": "n1", "title": "t", "note": "changed", "tags": []})
+    panel.remove_annotation("n2")
+    panel.wait_for_persistence(5)
+    assert [a for a, _ in source.updated] == ["n1"]
+    assert source.removed == ["n2"]
+
+
+def test_an_inspector_edit_of_the_tags_only_does_not_mark_the_chat_item_edited():
+    panel, provider, source = _panel_with_a_note()
+    panel.update_annotation("n1", {"annotationId": "n1", "title": "old", "note": "old text", "tags": [{"name": "y"}]})
+    panel.wait_for_persistence(5)
+    assert provider.of("note_changed") == []
+    assert "detail" not in panel.widget.chat_items[0]
+    assert len(source.updated) == 1
+
+
+def test_cell_edits_are_stored_as_a_copy():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    assert panel.widget.cell_edits == []
+    edits = [{"cell_id": "c1", "kind": "edited", "before": "a = 1", "after": "a = 2"}]
+    panel.chat_set_cell_edits(edits)
+    edits[0]["after"] = "changed later"
+    assert panel.widget.cell_edits == [{"cell_id": "c1", "kind": "edited", "before": "a = 1", "after": "a = 2"}]
+    panel.chat_set_cell_edits([])
+    assert panel.widget.cell_edits == []
+
+
+def test_keep_and_undo_requests_reach_the_provider_once():
+    class Editing(FakeProvider):
+        def keep_edit(self, cell_id):
+            self.calls.append(("keep_edit", cell_id))
+
+        def undo_edit(self, cell_id):
+            self.calls.append(("undo_edit", cell_id))
+
+    provider = Editing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    for request in [{"id": "k1", "kind": "edit_keep", "cell_id": "c1"}, {"id": "u1", "kind": "edit_undo", "cell_id": "c2"}]:
+        panel.widget.chat_request = request
+        panel.widget.chat_request = {"id": "other", "kind": "bogus"}
+        panel.widget.chat_request = request
+    assert provider.of("keep_edit") == [("keep_edit", "c1")]
+    assert provider.of("undo_edit") == [("undo_edit", "c2")]
+
+
+def test_edit_requests_without_a_cell_or_without_provider_methods_are_harmless():
+    editing = FakeProvider()  # has neither keep_edit nor undo_edit
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=editing)
+    for request in [
+        {"id": "a", "kind": "edit_keep", "cell_id": "c1"}, {"id": "b", "kind": "edit_undo", "cell_id": "c1"},
+        {"id": "c", "kind": "edit_keep"}, {"id": "d", "kind": "edit_undo", "cell_id": 3},
+    ]:
+        panel.widget.chat_request = request
+    assert panel.widget.chat_status["status"] == "idle"
+    assert editing.calls == [("attach",)]
+
+
+def test_a_provider_that_fails_on_undo_does_not_break_the_panel():
+    class Broken(FakeProvider):
+        def undo_edit(self, cell_id):
+            raise RuntimeError("secret detail")
+
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=Broken())
+    panel.widget.chat_request = {"id": "u1", "kind": "edit_undo", "cell_id": "c1"}
+    assert panel.widget.chat_status["status"] == "error"
+    assert "secret detail" not in panel.widget.chat_status["note"]
+
+
+def test_reviewers_cannot_keep_or_undo_edits():
+    class Editing(FakeProvider):
+        def undo_edit(self, cell_id):
+            self.calls.append(("undo_edit", cell_id))
+
+    provider = Editing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider, mode="reviewer")
+    panel.widget.chat_request = {"id": "u1", "kind": "edit_undo", "cell_id": "c1"}
+    assert provider.of("undo_edit") == []

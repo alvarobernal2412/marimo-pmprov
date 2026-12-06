@@ -93,6 +93,8 @@ class ProvenanceWidget(anywidget.AnyWidget):
     chat_config = traitlets.Dict({}).tag(sync=True)
     chat_request = traitlets.Dict({}).tag(sync=True)
     unlocked_cells = traitlets.List([]).tag(sync=True)
+    # The agent's edits to cells that the analyst has not kept or undone yet: [{"cell_id", "kind": "edited"|"added", "before", "after"}]
+    cell_edits = traitlets.List(traitlets.Dict()).tag(sync=True)
 
 
 def _takes(function, name: str) -> bool:
@@ -470,6 +472,12 @@ class ProvenancePanel:
             self.widget.unlocked_cells = [str(c) for c in cell_ids]
             self._chat_push("unlocked_cells")
 
+    def chat_set_cell_edits(self, edits: list[dict]) -> None:
+        """The agent's pending edits to cells, marked at the cells until the analyst keeps or undoes them (any thread)."""
+        with self._chat_lock:
+            self.widget.cell_edits = [dict(e) for e in edits]
+            self._chat_push("cell_edits")
+
     # ---- chat: what the page asks for ----
 
     def _on_chat_request(self, change: dict) -> None:
@@ -506,6 +514,11 @@ class ProvenancePanel:
         elif kind == "locks":
             if isinstance(cell_ids, list) and all(isinstance(c, str) for c in cell_ids):
                 chat.set_unlocked(cell_ids)
+        elif kind in ("edit_keep", "edit_undo"):
+            cell_id = request.get("cell_id")
+            method = getattr(chat, "keep_edit" if kind == "edit_keep" else "undo_edit", None)
+            if self._mode != "reviewer" and isinstance(cell_id, str) and cell_id and callable(method):
+                method(cell_id)
         elif kind in ("note_edit", "note_delete") and isinstance(annotation_id, str) and annotation_id:
             if self._mode == "reviewer":  # read-only persona, as for annotations
                 return

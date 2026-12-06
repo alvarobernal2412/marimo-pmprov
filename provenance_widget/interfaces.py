@@ -161,6 +161,10 @@ class ChatProvider(Protocol):
     ``panel.chat_set_unlocked(accepted_ids)``); ``note_changed(annotation_id, text)`` after the analyst edited an agent's annotation in
     the chat (``text`` is the new text) or deleted it (``text`` is None), so the stored conversation can follow.
 
+    Optionally ``keep_edit(cell_id)`` and ``undo_edit(cell_id)``, when the analyst presses Keep or Undo on the banner of a cell the agent
+    changed (a provider without them is simply not asked). The provider tells the panel which edits are pending with
+    ``panel.chat_set_cell_edits([{"cell_id", "kind": "edited" | "added", "before", "after"}])``; the page marks those cells.
+
     The provider reports through these panel methods, which may be called from any thread:
     ``chat_set_items(items)``, ``chat_add(item)`` (a finished item; the same id replaces it), ``chat_live(item_id, text)`` (the
     message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice)`` and
