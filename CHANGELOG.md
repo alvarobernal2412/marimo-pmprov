@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.19.0
+
+### Added
+- **A chat drawer, for any agent that implements a small protocol.** `ProvenancePanel(..., chat=provider)` adds a drawer on the right
+  edge of the page and looks like a chat assistant: your messages in a bubble, the agent's text as light Markdown (bold, italic, code, fenced
+  code with a copy button, lists), one composer with a Send button that becomes Stop while the agent works, and a model chip and a lock
+  chip under it. It opens on its own when there is a
+  conversation, remembers whether it was open for each notebook, and narrows the notebook page instead of covering it (on a window under
+  900 px wide it overlays the page). The panel knows nothing about what is behind it. The provider is any object with `attach(panel)`
+  (called once, at the end of the panel's construction), `send(text)`, `stop()`, `set_model(name)`, `set_unlocked(cell_ids)` and
+  `note_changed(annotation_id, text)`; `ChatProvider` in `provenance_widget.interfaces` documents them. It reports back through
+  `panel.chat_set_items(items)`, `chat_add(item)` (the same id replaces an item), `chat_live(item_id, text)` for the message being
+  written, `chat_status(status, note)`, `chat_config(models, model, lock_ui, cells, notice)` and `chat_set_unlocked(cell_ids)`, from any
+  thread. Items are messages of the analyst and of the agent, the tool calls of one turn folded into one line ("Worked through 8 steps", with a
+  spinner and the current action while the agent works; opened, one short line per step, refused and failed ones marked and counted, the
+  raw call a click further), notices and annotations. Without `chat=` the panel is as before and no drawer appears.
+- **Lock icons on the cells.** With `lock_ui` set to `cells` in `chat_config`, every cell of the notebook gets a small lock icon that
+  opens or locks it for the agent, and the drawer offers Unlock all and Lock all. Cells are locked unless unlocked. When the page shows
+  no cell to put icons on, a checklist of the cells in the drawer does the same. `all_locked` shows one line saying that all cells are
+  locked (as in an app) and `off` shows nothing. A click only asks the provider (`set_unlocked`); the icon changes when the provider
+  answers with `chat_set_unlocked`. The icons are disabled while the agent is working.
+- **Steps and annotations of an AI agent are marked.** A step made by an AI agent shows an `AI · <model>` badge on its card in the tree and in
+  the inspector, and so does each of its annotations. `Agent.model` and `ProvenanceNode.agent` carry it; a history that does not record the agent
+  or the model reads as before. `PmprovAdapter` takes the author of an annotation from its `agent_id`, so an annotation written by an agent is no longer
+  shown as the fixed author.
+- **Agent annotations can be edited and deleted.** They appear in the step's inspector, under the annotations of people, in an "Agent annotations" group with
+  Edit and Delete (the same write-through as any annotation). An edited agent annotation says "edited by the analyst"; the adapter keeps this in a
+  small `note_edited.json` next to the database, as it does for `note_tags.json`, only for annotations of an AI agent and only when the text
+  really changed. In the chat, an annotation the agent wrote has the same Edit and Delete, and an edit or a delete made in either place reaches
+  the other and the provider (`note_changed`).
+  Editing an annotation back to its old text does not clear the mark. `PmprovAdapter.update_annotation` (and so `panel.update_annotation`) now leaves an
+  annotation's tags as they are when the dict has no `tags` key; with the key, as before, the tags are replaced.
+- `PmprovAdapter.invalidate_annotations()` drops what the adapter has read of the annotations, so an annotation written straight through the
+  tracker (by an agent, say) shows up on the next read.
+
+### Changed
+- **The Annotations tab and the PDF hold only the annotations of people.** Annotations of an AI agent are left out of the list, its count and
+  order, the Export PDF button and the report, and out of the annotation counts of the cards and the replay bar. They stay on their steps and
+  can be read in the inspector.
+
 ## 0.18.0
 
 ### Added

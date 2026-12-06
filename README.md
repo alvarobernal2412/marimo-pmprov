@@ -238,6 +238,15 @@ the normal case, never overwrites a tab the browser already has, and never reloa
 Charts recorded before this existed carry no builder state and are not restored (a reviewer still sees them). The state is marimo's
 own config, so a marimo upgrade that changes its storage format makes the restore a no-op rather than an error.
 
+## Chat drawer
+
+`ProvenancePanel(..., chat=provider)` adds a chat drawer on the right edge of the page (it narrows the notebook rather than covering it)
+for an agent working beside the analyst. The provider is any object with `attach(panel)`, `send(text)`, `stop()`, `set_model(name)`,
+`set_unlocked(cell_ids)` and `note_changed(annotation_id, text)`, and reports through `panel.chat_add`, `chat_live`, `chat_status`,
+`chat_config` and related methods; see `ChatProvider` in `provenance_widget/interfaces.py`. Cells carry lock icons (`lock_ui="cells"`) that
+choose what the agent may use. Steps and annotations of an AI agent get an `AI` badge; its annotations are edited and deleted in the step's inspector
+or in the chat, and are not part of the Annotations tab or the PDF.
+
 ## Export the annotations as a PDF
 
 In analyst mode the Annotations list has an **Export PDF** button. It saves a
