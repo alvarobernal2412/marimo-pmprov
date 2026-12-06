@@ -28,7 +28,7 @@ AI_AGENT_TYPE = "ai"
 
 def is_agent_note(annotation: Any) -> bool:
     """Whether an annotation was written by an AI agent. The one place that decides it: the Annotations tab, its count and
-    order, and the exported report leave such notes out (the frontend's `isAgentNote` applies the same rule to the same field).
+    order, and the exported report leave such annotations out (the frontend's `isAgentNote` applies the same rule to the same field).
 
     Takes an `Annotation` or its serialized dict (`author.agent_type`); anything without an author counts as human.
     """
@@ -101,7 +101,7 @@ class Annotation:
     artifacts: list[ArtifactRef]
     author: Agent
     timestamp: str
-    # set once the analyst changed the text in the panel (pmprov itself does not keep that); shown on an agent's note
+    # set once the analyst changed the text in the panel (pmprov itself does not keep that); shown on an agent's annotation
     edited_by_analyst: bool = False
 
 
@@ -150,6 +150,44 @@ class ProvenanceSource(Protocol):
     # def persist_annotation(self, state_id: str, annotation_dict: dict) -> str | None: ...
     # def remove_annotation(self, annotation_id: str) -> None: ...
     # def update_annotation(self, annotation_id: str, annotation_dict: dict) -> None: ...
+
+
+class ChatProvider(Protocol):
+    """What ``ProvenancePanel(chat=...)`` plugs in: the other end of the chat drawer. Duck-typed; nothing here knows what is behind it.
+
+    The panel calls these (on the kernel's thread, so they should return quickly; run long work in a thread of your own):
+    ``attach(panel)`` once, at the end of the panel's construction; ``send(text)`` when the analyst sends a message;
+    ``stop()``; ``set_model(name)``; ``set_unlocked(cell_ids)`` when the analyst changes the cells opened to the agent (answer with
+    ``panel.chat_set_unlocked(accepted_ids)``); ``note_changed(annotation_id, text)`` after the analyst edited an agent's annotation in
+    the chat (``text`` is the new text) or deleted it (``text`` is None), so the stored conversation can follow.
+
+    The provider reports through these panel methods, which may be called from any thread:
+    ``chat_set_items(items)``, ``chat_add(item)`` (a finished item; the same id replaces it), ``chat_live(item_id, text)`` (the
+    message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice)`` and
+    ``chat_set_unlocked(cell_ids)``.
+
+    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent), and
+    optionally ``tool`` (the tool's name), ``allowed`` (False: the call was denied), ``ok`` (False: the call failed), ``detail``,
+    ``annotation_id`` (a ``note`` item: the annotation the agent wrote), ``cell_id`` and ``turn``. For a ``tool`` item ``text`` is one
+    short human line ("Read cell 14") and ``detail`` the raw call and result, shown only when a step is opened; the tool items of one
+    ``turn`` (an integer the provider raises with every analyst message) fold into one line in the drawer, which counts the denied and
+    failed ones, and clicking a step with a ``cell_id`` scrolls that cell into view. For a ``note`` item (shown as an annotation) ``detail`` is a short mark such
+    as "edited by the analyst"; for an ``agent`` item ``detail == "interrupted"`` shows a small "stopped" tag. Agent text is read as
+    light Markdown (bold, italic, code, fenced code, lists, headings) and shown as elements, never as markup.
+    ``status`` is one of ``idle``, ``starting``, ``working``, ``stopping``, ``error``. ``lock_ui`` is ``cells``, ``all_locked`` or ``off``.
+    """
+
+    def attach(self, panel) -> None: ...
+
+    def send(self, text: str) -> None: ...
+
+    def stop(self) -> None: ...
+
+    def set_model(self, name: str) -> None: ...
+
+    def set_unlocked(self, cell_ids: list[str]) -> None: ...
+
+    def note_changed(self, annotation_id: str, text: str | None) -> None: ...
 
 
 class EmptyProvenanceSource:

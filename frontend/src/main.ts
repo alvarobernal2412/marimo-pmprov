@@ -10,6 +10,7 @@ import { sendAgainWhenBackOnline } from "./reconnect";
 import { armSidebarResize } from "./sidebar-resize";
 import { armChartCapture } from "./chart-capture";
 import { armChartRestore } from "./chart-restore";
+import { armChatDrawer } from "./chat-drawer";
 
 interface AnyModel {
   get(key: string): unknown;
@@ -255,6 +256,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   const restoring = el as HTMLElement & { _pwStopRestore?: () => void };
   restoring._pwStopRestore?.();
   restoring._pwStopRestore = armChartRestore(model, root);
+  // The chat drawer sits on the page's right edge, outside this panel; the visible mount owns it (see chat-drawer.ts).
+  const chatting = el as HTMLElement & { _pwStopChat?: () => void };
+  chatting._pwStopChat?.();
+  chatting._pwStopChat = armChatDrawer(model, el, root);
 
   armGutterAffordance(model, (selection) => {
     if (model.get("active_tab") !== "curated" && getVisibleTabs().includes("curated")) {

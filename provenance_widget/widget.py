@@ -7,6 +7,7 @@ import logging
 import pathlib
 import re
 import threading
+import time
 import warnings
 
 import anywidget
@@ -81,6 +82,17 @@ class ProvenanceWidget(anywidget.AnyWidget):
     # a thread, and an empty one must not be taken for "no charts were recorded").
     chart_layout = traitlets.Unicode("").tag(sync=True)
     chart_restore_ready = traitlets.Bool(False).tag(sync=True)
+    # The chat drawer (ProvenancePanel(chat=provider); see interfaces.ChatProvider). chat_items holds the finished items and chat_live
+    # the message being written ({"id", "text"}); chat_status is {"status", "note"}; chat_config is {"models", "model", "lock_ui",
+    # "cells", "notice"}; unlocked_cells is the set of cell ids the analyst opened to the agent. chat_request goes the other way:
+    # {"id", "kind", ...} from the page, each id handled once.
+    chat_enabled = traitlets.Bool(False).tag(sync=True)
+    chat_items = traitlets.List([]).tag(sync=True)
+    chat_live = traitlets.Dict({}).tag(sync=True)
+    chat_status = traitlets.Dict({"status": "idle", "note": ""}).tag(sync=True)
+    chat_config = traitlets.Dict({}).tag(sync=True)
+    chat_request = traitlets.Dict({}).tag(sync=True)
+    unlocked_cells = traitlets.List([]).tag(sync=True)
 
 
 def _takes(function, name: str) -> bool:
@@ -110,6 +122,10 @@ def _decode_png(encoded) -> bytes | None:
 
 _AUTO_REFRESH_INTERVAL_SECONDS = 0.75
 _VALID_MODES = ("analyst", "reviewer")
+_CHAT_STATUSES = ("idle", "starting", "working", "stopping", "error")
+# the message being written is sent to the page at most this often (five times a second)
+_CHAT_LIVE_INTERVAL_SECONDS = 0.2
+_CHAT_REQUESTS_REMEMBERED = 500
 
 
 class ProvenancePanel:
@@ -126,6 +142,8 @@ class ProvenancePanel:
     there as a step, through the source's optional `record_chart(artifact_id, artifact_name, settings)`. With a source that also has
     `charts_to_restore()`, a resumed history gives those charts back in a browser that lacks them (marimo keeps the chart builder only
     in the browser): the page restores them and reloads once.
+    `chat=provider` adds a chat drawer on the right edge of the page, fed by the provider (see interfaces.ChatProvider); the
+    provider reports through the `chat_*` methods below, which may be called from any thread. Without it nothing changes.
     """
 
     def __init__(
@@ -138,6 +156,7 @@ class ProvenancePanel:
         report_title: str = "Annotated analysis report",
         empty_hint: str = "",
         capture_charts: bool = False,
+        chat=None,
     ):
         self._source = source if source is not None else EmptyProvenanceSource()
         if mode == "student":  # the analyst persona's former name
@@ -204,6 +223,16 @@ class ProvenancePanel:
         self.widget.observe(self._on_show_tree_changed, names="show_tree")
         self.widget.observe(self._on_export_requested, names="export_request")
         self.widget.observe(self._on_chart_event, names="chart_event")
+        # chat: items and the message being written are changed from the provider's threads, under one lock
+        self._chat = chat
+        self._chat_lock = threading.RLock()
+        self._chat_handled: dict[str, None] = {}
+        self._live_pending: dict | None = None
+        self._live_timer: threading.Timer | None = None
+        self._live_sent_at = 0.0
+        if chat is not None:
+            self.widget.chat_enabled = True
+            self.widget.observe(self._on_chat_request, names="chat_request")
         # Sources like PmprovAdapter grow on their own as the notebook runs
         # (a live pmprov RuntimeTracker being traced in the background) — for
         # those, poll and push updates automatically so tracked cells don't
@@ -212,6 +241,8 @@ class ProvenancePanel:
         # method and are skipped — there's nothing new to poll for.
         if auto_refresh and hasattr(self._source, "settle"):
             self._start_auto_refresh()
+        if chat is not None:
+            chat.attach(self)
 
     def _start_auto_refresh(self) -> None:
         stop = threading.Event()
@@ -351,6 +382,207 @@ class ProvenancePanel:
         for commit in pending:
             self._run_write(self._persist_commit, {**commit, "stateId": self.latest_state_id})
 
+    # ---- chat: what the provider reports (any thread) ----
+
+    def _chat_push(self, *names: str) -> None:
+        """Send the named chat traits now. Under marimo a trait set from a thread does not reliably reach the page by itself,
+        so it is pushed as refresh() does; a widget whose comm is already closed is not an error."""
+        try:
+            self.widget.send_state(list(names))
+        except Exception:
+            pass
+
+    def chat_set_items(self, items: list[dict]) -> None:
+        """Replace the whole conversation (e.g. a stored one, when the notebook is opened again)."""
+        with self._chat_lock:
+            self._live_cancel()
+            self.widget.chat_items = [dict(i) for i in items]
+            self.widget.chat_live = {}
+            self._chat_push("chat_items", "chat_live")
+
+    def chat_add(self, item: dict) -> None:
+        """Add a finished item, or replace the one with the same id (in place). The message being written under that id is done."""
+        with self._chat_lock:
+            items = list(self.widget.chat_items)
+            at = next((n for n, i in enumerate(items) if i.get("id") == item.get("id")), None)
+            if at is None:
+                items.append(dict(item))
+            else:
+                items[at] = dict(item)
+            self.widget.chat_items = items
+            names = ["chat_items"]
+            if (self._live_pending or self.widget.chat_live).get("id") == item.get("id"):
+                self._live_cancel()
+                self.widget.chat_live = {}
+                names.append("chat_live")
+            self._chat_push(*names)
+
+    def chat_live(self, item_id: str, text: str) -> None:
+        """The text of the message being written so far. Sent to the page at most five times a second; the last text always is."""
+        with self._chat_lock:
+            self._live_pending = {"id": item_id, "text": text}
+            if self._live_timer is not None:
+                return  # a send is already due; it carries the latest text
+            wait = self._live_sent_at + _CHAT_LIVE_INTERVAL_SECONDS - time.monotonic()
+            if wait > 0:
+                self._live_timer = threading.Timer(wait, self._live_flush)
+                self._live_timer.daemon = True
+                self._live_timer.start()
+                return
+            self._live_flush()
+
+    def _live_flush(self) -> None:
+        with self._chat_lock:
+            self._live_timer = None
+            pending, self._live_pending = self._live_pending, None
+            if pending is None or any(i.get("id") == pending["id"] for i in self.widget.chat_items):
+                return  # nothing to say, or the message has finished meanwhile
+            self._live_sent_at = time.monotonic()
+            self.widget.chat_live = pending
+            self._chat_push("chat_live")
+
+    def _live_cancel(self) -> None:
+        self._live_pending = None
+        if self._live_timer is not None:
+            self._live_timer.cancel()
+            self._live_timer = None
+
+    def chat_status(self, status: str, note: str = "") -> None:
+        """idle | starting | working | stopping | error, with a short note the drawer shows next to it."""
+        if status not in _CHAT_STATUSES:
+            raise ValueError(f"status must be one of {_CHAT_STATUSES}, got {status!r}")
+        with self._chat_lock:
+            self.widget.chat_status = {"status": status, "note": note}
+            self._chat_push("chat_status")
+
+    def chat_config(self, models: list[str], model: str, lock_ui: str, cells: list[dict], notice: str) -> None:
+        """What the drawer's header offers: the models, the one in use, how locks are shown ("cells", "all_locked" or "off"),
+        the cells ([{"id", "label"}]) and the line the empty conversation shows."""
+        with self._chat_lock:
+            self.widget.chat_config = {
+                "models": list(models), "model": model, "lock_ui": lock_ui, "cells": [dict(c) for c in cells], "notice": notice,
+            }
+            self._chat_push("chat_config")
+
+    def chat_set_unlocked(self, cell_ids: list[str]) -> None:
+        """The cells the agent may change now (the provider owns this set and echoes what it accepted)."""
+        with self._chat_lock:
+            self.widget.unlocked_cells = [str(c) for c in cell_ids]
+            self._chat_push("unlocked_cells")
+
+    # ---- chat: what the page asks for ----
+
+    def _on_chat_request(self, change: dict) -> None:
+        """A request from the drawer, handled once per id (the same value can arrive again, e.g. from both mounts of the widget)."""
+        request = change["new"] or {}
+        request_id, kind = request.get("id"), request.get("kind")
+        if not isinstance(request_id, str) or not request_id or not isinstance(kind, str):
+            return
+        with self._chat_lock:
+            if request_id in self._chat_handled:
+                return
+            self._chat_handled[request_id] = None
+            while len(self._chat_handled) > _CHAT_REQUESTS_REMEMBERED:
+                del self._chat_handled[next(iter(self._chat_handled))]
+        try:
+            self._handle_chat_request(kind, request)
+        except Exception as exc:
+            # the type only: a message can carry text that does not belong in the page
+            _log.warning("The chat provider failed on a %r request", kind, exc_info=True)
+            self.chat_status("error", f"The chat failed ({type(exc).__name__})")
+
+    def _handle_chat_request(self, kind: str, request: dict) -> None:
+        chat = self._chat
+        text, name, cell_ids = request.get("text"), request.get("name"), request.get("cell_ids")
+        annotation_id = request.get("annotation_id")
+        if kind == "send":
+            if isinstance(text, str) and text.strip():
+                chat.send(text)
+        elif kind == "stop":
+            chat.stop()
+        elif kind == "model":
+            if isinstance(name, str) and name:
+                chat.set_model(name)
+        elif kind == "locks":
+            if isinstance(cell_ids, list) and all(isinstance(c, str) for c in cell_ids):
+                chat.set_unlocked(cell_ids)
+        elif kind in ("note_edit", "note_delete") and isinstance(annotation_id, str) and annotation_id:
+            if self._mode == "reviewer":  # read-only persona, as for annotations
+                return
+            if kind == "note_edit" and isinstance(text, str) and text.strip():
+                self._chat_note_edit(annotation_id, text)
+            elif kind == "note_delete":
+                self._chat_note_delete(annotation_id)
+
+    def _find_annotation(self, annotation_id: str) -> dict | None:
+        for node in (self.widget.tree.get("nodes") or {}).values():
+            for annotation in node.get("annotations") or []:
+                if annotation.get("annotationId") == annotation_id:
+                    return annotation
+        for commit in self.widget.commits:
+            annotation = commit.get("annotation") or {}
+            if annotation.get("annotationId") == annotation_id:
+                return annotation
+        return None
+
+    def _chat_note_edit(self, annotation_id: str, text: str) -> None:
+        """The analyst edited an agent's annotation in the chat: the annotation is updated through the usual edit path (the source
+        stores it, the Inspector shows it); `_on_edited_changed` then tells the provider and patches the item, as it does for an
+        edit made in the Inspector."""
+        base = self._find_annotation(annotation_id)
+        # an annotation the tree does not know yet: send no tags at all, so the ones it has are left as they are
+        base = base if base is not None else {"annotationId": annotation_id}
+        self.update_annotation(
+            annotation_id,
+            {**base, "title": text[:40] or "Untitled annotation", "note": text, "editedByAnalyst": True},
+        )
+
+    def _chat_note_delete(self, annotation_id: str) -> None:
+        self.remove_annotation(annotation_id)  # `_on_removed_changed` follows up in the chat
+
+    def _chat_follow_up(self, follow, *args) -> None:
+        """The chat's part of an annotation edit or delete runs after the source write is scheduled, and a provider that fails there
+        must not undo or block it."""
+        try:
+            follow(*args)
+        except Exception:
+            _log.warning("The chat could not follow a change to an annotation", exc_info=True)
+
+    def _chat_follows_edit(self, annotation_id: str, annotation: dict) -> None:
+        """An annotation shown in the chat was edited (there or in the Inspector): the provider's stored item and the chat item follow."""
+        text = annotation.get("note") or annotation.get("title") or ""
+        item = self._chat_note_item(annotation_id) if self._chat is not None else None
+        if item is None or not text or item.get("text") == text:  # a change of tags only is not an edit of the text
+            return
+        self._chat.note_changed(annotation_id, text)
+        self._chat_patch_note(annotation_id, lambda item: {**item, "text": text, "detail": "edited by the analyst"})
+
+    def _chat_follows_removal(self, annotation_id: str) -> None:
+        if self._chat is None or self._chat_note_item(annotation_id) is None:
+            return
+        self._chat.note_changed(annotation_id, None)
+        self._chat_patch_note(
+            annotation_id,
+            lambda item: {
+                "id": item["id"], "role": "notice", "text": "annotation deleted by the analyst", "time": item.get("time", ""),
+            },
+        )
+
+    def _chat_note_item(self, annotation_id: str) -> dict | None:
+        with self._chat_lock:
+            return next(
+                (i for i in self.widget.chat_items if i.get("role") == "note" and i.get("annotation_id") == annotation_id), None
+            )
+
+    def _chat_patch_note(self, annotation_id: str, patch) -> None:
+        with self._chat_lock:
+            items = [
+                patch(i) if i.get("role") == "note" and i.get("annotation_id") == annotation_id else i
+                for i in self.widget.chat_items
+            ]
+            self.widget.chat_items = items
+            self._chat_push("chat_items")
+
     def _on_chart_event(self, change: dict) -> None:
         """A chart settled in the Visualize tab: record it through the source (analysts only, once per event id)."""
         event = change.get("new") or {}
@@ -432,6 +664,7 @@ class ProvenancePanel:
                 continue
             self._handled_removals.add(annotation_id)
             self._run_write(self._remove_annotation_in_source, annotation_id, removed)
+            self._chat_follow_up(self._chat_follows_removal, annotation_id)
 
     def _remove_annotation_in_source(self, annotation_id: str, removed: list) -> None:
         source_id = self._source_ids.get(annotation_id, annotation_id)
@@ -457,6 +690,7 @@ class ProvenancePanel:
             self._handled_edits[annotation_id] = annotation
             if hasattr(self._source, "update_annotation"):
                 self._run_write(self._update_annotation_in_source, annotation_id, annotation)
+            self._chat_follow_up(self._chat_follows_edit, annotation_id, annotation)
 
     def _update_annotation_in_source(self, annotation_id: str, annotation: dict) -> None:
         try:
