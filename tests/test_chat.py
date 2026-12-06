@@ -711,6 +711,14 @@ def test_a_provider_that_fails_to_follow_a_confirmation_does_not_undo_it():
     assert source.confirmed == ["n1"] and panel.widget.chat_status["status"] == "idle"
 
 
+def test_a_summary_item_is_kept_as_the_provider_made_it():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    summary = item("s1", "Since 6 Dec, 10:15: 4 steps", "summary", lines=["a", "b"], since="2026-12-06T10:15:00+00:00", ask=True)
+    panel.chat_add(summary)
+    stored = panel.widget.chat_items[0]
+    assert stored == summary and stored["lines"] == ["a", "b"] and stored["ask"] is True
+
+
 SAFE_NAMES = [
     ("../x.md", "x.md"),
     ("C:\x5ca\x5cb\x5cInforme final.PDF", "Informe final.pdf"),

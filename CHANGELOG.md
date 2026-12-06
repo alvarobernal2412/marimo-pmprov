@@ -70,6 +70,10 @@
   and the optional provider method `note_confirmed(annotation_id)` (called once, on the request's thread, whether or not the chat has an item for the
   annotation); the chat item gets `confirmed: true`. The inspector's Confirm works on a panel with no chat provider. A source without
   `confirm_annotation` confirms nothing, and a confirmation survives an edit made before it.
+- **A summary card when the analyst comes back.** An item with the role `summary` (`{id, role, text, time, lines, since, ask?}`, computed by
+  the provider from the history without a model call) shows as a quiet card: its text as the headline, the lines under it and, when
+  `ask` is true, the button "Ask the agent for a summary", which sends "Summarise what changed since <since> and what is still open, citing
+  the steps." as a normal message. The button waits while the agent works and is not offered to a reviewer.
 
 ### Changed
 - **The Annotations tab and the PDF hold only the annotations of people and the agent annotations they confirmed.** Annotations of an AI agent are left out of the list, its count and

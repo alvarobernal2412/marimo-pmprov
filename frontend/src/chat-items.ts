@@ -2,7 +2,7 @@
 // read as light Markdown, how the tool steps of a turn fold into one line, and the small decisions about following the bottom, opening
 // and making room. Tested with `npm test`.
 
-export type ChatRole = "user" | "agent" | "tool" | "notice" | "note" | "plan";
+export type ChatRole = "user" | "agent" | "tool" | "notice" | "note" | "plan" | "summary";
 export type ChatStatus = "idle" | "starting" | "working" | "stopping" | "error";
 
 export interface ChatItem {
@@ -27,6 +27,11 @@ export interface ChatItem {
   state?: "open" | "approved" | "replaced";
   // a note item (an agent's annotation): the analyst confirmed it; until then it is a suggestion
   confirmed?: boolean;
+  // a summary item (what changed while the analyst was away): the lines under its text, the moment it counts from, and whether the
+  // card offers to ask the agent for a summary
+  lines?: string[];
+  since?: string;
+  ask?: boolean;
 }
 
 export interface ChatLive {
@@ -61,7 +66,7 @@ export function replaceItem(items: readonly ChatItem[], item: ChatItem): ChatIte
 
 // What an item looks like as data: when it is the same the node already shows it.
 export function itemSignature(item: ChatItem): string {
-  return JSON.stringify([item.role, item.text, item.time, item.tool, item.allowed, item.ok, item.detail, item.annotation_id, item.cell_id, item.turn, item.state, item.confirmed]);
+  return JSON.stringify([item.role, item.text, item.time, item.tool, item.allowed, item.ok, item.detail, item.annotation_id, item.cell_id, item.turn, item.state, item.confirmed, item.lines, item.since, item.ask]);
 }
 
 // ---- light Markdown, as a small tree. The drawer builds elements from it with createElement and textContent, so markup in a message

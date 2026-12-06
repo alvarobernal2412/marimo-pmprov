@@ -199,7 +199,9 @@ class ChatProvider(Protocol):
     message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice, plan_first=None)``,
     ``chat_set_unlocked(cell_ids)`` and ``chat_set_framing(framing)``.
 
-    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent; ``confirmed: True`` once the analyst confirmed it, until then it is shown as a suggestion), ``plan`` (the agent's plan, shown as a card: it also has
+    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent; ``confirmed: True`` once the analyst confirmed it, until then it is shown as a suggestion), ``summary`` (what changed while the analyst was away, computed by the provider without a model: ``text`` is the headline, ``lines`` a list of
+    short lines under it, ``since`` the moment it counts from, and ``ask: True`` offers a button that sends "Summarise what changed since <since> and what is
+    still open, citing the steps." as a message), ``plan`` (the agent's plan, shown as a card: it also has
     ``state``, ``open`` until the analyst answers it, then ``approved`` or ``replaced``; Go and Change are offered while it is open), and
     optionally ``tool`` (the tool's name), ``allowed`` (False: the call was denied), ``ok`` (False: the call failed), ``detail``,
     ``annotation_id`` (a ``note`` item: the annotation the agent wrote), ``cell_id`` and ``turn``. For a ``tool`` item ``text`` is one

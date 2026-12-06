@@ -7,6 +7,7 @@ import { autoGrow, button, div, icon, ICONS, iconButton, renderMarkdown } from "
 import { chatRequests, sendChatRequest } from "./chat-requests";
 import { contextChipLabel, isFramingEmpty, readFraming } from "./chat-framing";
 import { fillPlan, PLAN_STYLES } from "./chat-plan";
+import { askMessage, fillSummary, SUMMARY_STYLES } from "./chat-summary";
 import { createFramingForm, FRAMING_STYLES, type FramingForm } from "./chat-framing-view";
 import { startCellEdits, type CellEdit, type CellEditMarks } from "./cell-edits";
 import { startCellLocks, type CellLocks } from "./cell-locks";
@@ -214,7 +215,7 @@ function createDrawer(mount: Mount): Drawer {
   Object.assign(host.style, { position: "fixed", top: "0", right: "0", bottom: "0", zIndex: Z_INDEX, pointerEvents: "none" });
   const shadow = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = STYLES + FRAMING_STYLES + PLAN_STYLES;
+  style.textContent = STYLES + FRAMING_STYLES + PLAN_STYLES + SUMMARY_STYLES;
   shadow.appendChild(style);
   const wrap = div("wrap");
   shadow.appendChild(wrap);
@@ -522,6 +523,12 @@ function createDrawer(mount: Mount): Drawer {
     stick = true;
     request("send", { text });
   }
+  // a message that is not typed in the composer (the summary card's button) goes the same way, and leaves what is being typed alone
+  function sendText(text: string): void {
+    if (!canSend(status())) return;
+    stick = true;
+    request("send", { text });
+  }
   function onSendOrStop(): void {
     if (canSend(status())) doSend();
     else if (status() !== "stopping") request("stop");
@@ -661,6 +668,12 @@ function createDrawer(mount: Mount): Drawer {
       node.textContent = item.text;
     } else if (item.role === "note") {
       fillNote(node, item);
+    } else if (item.role === "summary") {
+      fillSummary(node, item, {
+        busy: !canSend(status()),
+        reviewer: isReviewer(),
+        onAsk: () => sendText(askMessage(item.since ?? item.time)),
+      });
     } else if (item.role === "plan") {
       fillPlan(node, item, {
         busy: !canSend(status()),
@@ -793,7 +806,7 @@ function createDrawer(mount: Mount): Drawer {
         return { key: entry.id, sig, fill: (node) => fillGroup(node, entry, live) };
       }
       const item = entry.item;
-      const sig = JSON.stringify([itemSignature(item), isReviewer(), item.role === "plan" ? canSend(status()) : null]);
+      const sig = JSON.stringify([itemSignature(item), isReviewer(), item.role === "plan" || item.role === "summary" ? canSend(status()) : null]);
       return { key: item.id, sig, fill: (node) => fillItem(node, item) };
     });
     if (pending === "dots") wanted.push({ key: "__pending__", sig: "dots", fill: fillDots });
