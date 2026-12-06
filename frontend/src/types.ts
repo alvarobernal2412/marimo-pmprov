@@ -39,6 +39,8 @@ export interface AnnotationJson {
   timestamp: string;
   // the analyst changed an agent's annotation in the panel; it keeps its agent
   editedByAnalyst?: boolean;
+  // set once the analyst confirmed an agent's annotation; until then it is only a suggestion
+  confirmed?: { by: string; time: string } | null;
 }
 
 export interface OperationJson {

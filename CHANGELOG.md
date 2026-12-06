@@ -59,10 +59,21 @@
   or the second click undoes, Escape cancels, and a banner that is redrawn meanwhile keeps what was typed. The request `edit_undo` carries
   `reason` (trimmed, at most 500 characters, "" when none) and the panel calls `undo_edit(cell_id, reason)`; a provider whose `undo_edit`
   takes the cell only is still called with the cell only. Keep is unchanged.
+- **An agent's annotation is a suggestion until the analyst confirms it.** In the chat the card is labelled "Suggestion" and has a Confirm
+  button next to Edit and Delete; confirmed, it reads "Annotation, confirmed" and the button is gone (an edit afterwards keeps it
+  confirmed). The inspector's "Agent annotations" group has the same Confirm button and says whether each annotation is confirmed. A
+  confirmed annotation joins the Annotations tab, its count and the cards' counts, and the PDF, marked "Agent, confirmed by <analyst>";
+  an unconfirmed one stays out of all of them. The PDF now names the author of every annotation. `PmprovAdapter.confirm_annotation(id)`
+  keeps who confirmed it and when in a small `note_confirmed.json` next to the database (like `note_edited.json`; only for annotations of
+  an AI agent, and the first confirmation stays), read back as `Annotation.confirmed` (`{"by", "time"}`, serialized as `confirmed`).
+  Panel side: the request kind `note_confirm` (from the chat and from the inspector), the optional source method `confirm_annotation(id)`
+  and the optional provider method `note_confirmed(annotation_id)` (called once, on the request's thread, whether or not the chat has an item for the
+  annotation); the chat item gets `confirmed: true`. The inspector's Confirm works on a panel with no chat provider. A source without
+  `confirm_annotation` confirms nothing, and a confirmation survives an edit made before it.
 
 ### Changed
-- **The Annotations tab and the PDF hold only the annotations of people.** Annotations of an AI agent are left out of the list, its count and
-  order, the Export PDF button and the report, and out of the annotation counts of the cards and the replay bar. They stay on their steps and
+- **The Annotations tab and the PDF hold only the annotations of people and the agent annotations they confirmed.** Annotations of an AI agent are left out of the list, its count and
+  order, the Export PDF button and the report, and out of the annotation counts of the cards and the replay bar, until the analyst confirms them. They stay on their steps and
   can be read in the inspector.
 
 ## 0.18.0

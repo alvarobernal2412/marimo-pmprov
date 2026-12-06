@@ -101,7 +101,8 @@ export function renderInspect(container: HTMLElement, model: AnyModel, stateIdOv
   });
   container.appendChild(annotations);
 
-  // What agents wrote about this step: kept out of the Annotations tab, editable and deletable here like the analyst's own.
+  // What agents wrote about this step, confirmed or not (a confirmed one is also in the Annotations tab): editable, deletable and
+  // confirmable here like the analyst's own.
   if (notes.agent.length > 0) {
     const group = document.createElement("div");
     group.className = "pw-agent-notes";

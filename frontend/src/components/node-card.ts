@@ -46,8 +46,8 @@ export function nodeCard(
   title.textContent = node.operation.name;
   card.appendChild(title);
 
-  // an agent's annotations are shown where the step is inspected, not on its card
-  const notes = splitNotes(node.annotations).human;
+  // an agent's annotations are shown where the step is inspected, not on its card (until the analyst confirms one)
+  const notes = splitNotes(node.annotations).listed;
   if (notes.length === 0) {
     const empty = document.createElement("div");
     empty.className = "pw-node-no-annotations";
@@ -119,7 +119,7 @@ export function compactNodeCard(
   const aiBadge = agentBadge(node.agent);
   if (aiBadge) card.appendChild(aiBadge);
 
-  const noteCount = splitNotes(node.annotations).human.length;
+  const noteCount = splitNotes(node.annotations).listed.length;
   if (noteCount > 0) {
     const count = document.createElement("span");
     count.className = "pw-cnode-count";

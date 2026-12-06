@@ -28,13 +28,25 @@ AI_AGENT_TYPE = "ai"
 
 def is_agent_note(annotation: Any) -> bool:
     """Whether an annotation was written by an AI agent. The one place that decides it: the Annotations tab, its count and
-    order, and the exported report leave such annotations out (the frontend's `isAgentNote` applies the same rule to the same field).
+    order, and the exported report leave such annotations out until the analyst has confirmed them (see `is_listed_note`; the
+    frontend's `isAgentNote` applies the same rule to the same field).
 
     Takes an `Annotation` or its serialized dict (`author.agent_type`); anything without an author counts as human.
     """
     author = annotation.get("author") if isinstance(annotation, dict) else getattr(annotation, "author", None)
     agent_type = author.get("agent_type") if isinstance(author, dict) else getattr(author, "agent_type", None)
     return agent_type == AI_AGENT_TYPE
+
+
+def confirmation_of(annotation: Any) -> dict | None:
+    """Who confirmed an agent's annotation and when (`{"by", "time"}`), or None while it is only a suggestion."""
+    confirmed = annotation.get("confirmed") if isinstance(annotation, dict) else getattr(annotation, "confirmed", None)
+    return confirmed if isinstance(confirmed, dict) and confirmed.get("by") else None
+
+
+def is_listed_note(annotation: Any) -> bool:
+    """Whether an annotation belongs in the Annotations tab and the report: the analyst's own, and an agent's once confirmed."""
+    return not is_agent_note(annotation) or confirmation_of(annotation) is not None
 
 
 @dataclass
@@ -103,6 +115,8 @@ class Annotation:
     timestamp: str
     # set once the analyst changed the text in the panel (pmprov itself does not keep that); shown on an agent's annotation
     edited_by_analyst: bool = False
+    # set once the analyst confirmed an agent's annotation ({"by": the analyst, "time"}); until then it is only a suggestion
+    confirmed: dict | None = None
 
 
 @dataclass
@@ -161,6 +175,9 @@ class ChatProvider(Protocol):
     ``panel.chat_set_unlocked(accepted_ids)``); ``note_changed(annotation_id, text)`` after the analyst edited an agent's annotation in
     the chat (``text`` is the new text) or deleted it (``text`` is None), so the stored conversation can follow.
 
+    Optionally ``note_confirmed(annotation_id)`` after the analyst confirmed an agent's annotation (an agent's annotation is only a suggestion
+    until then; the chat item gets ``confirmed: True``, and the source's optional ``confirm_annotation(annotation_id)`` keeps the confirmation).
+
     Optionally ``keep_edit(cell_id)`` and ``undo_edit(cell_id, reason="")`` (the analyst's optional reason, at most 500 characters; a
     provider whose ``undo_edit`` takes the cell only is called with the cell only), when the analyst presses Keep or Undo on the banner of a cell the agent
     changed (a provider without them is simply not asked). The provider tells the panel which edits are pending with
@@ -182,7 +199,7 @@ class ChatProvider(Protocol):
     message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice, plan_first=None)``,
     ``chat_set_unlocked(cell_ids)`` and ``chat_set_framing(framing)``.
 
-    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent), ``plan`` (the agent's plan, shown as a card: it also has
+    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent; ``confirmed: True`` once the analyst confirmed it, until then it is shown as a suggestion), ``plan`` (the agent's plan, shown as a card: it also has
     ``state``, ``open`` until the analyst answers it, then ``approved`` or ``replaced``; Go and Change are offered while it is open), and
     optionally ``tool`` (the tool's name), ``allowed`` (False: the call was denied), ``ok`` (False: the call failed), ``detail``,
     ``annotation_id`` (a ``note`` item: the annotation the agent wrote), ``cell_id`` and ``turn``. For a ``tool`` item ``text`` is one

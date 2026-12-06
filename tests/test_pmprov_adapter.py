@@ -845,3 +845,56 @@ def test_only_a_real_change_to_an_ai_note_is_remembered_as_edited(rt, event_log)
 
     adapter.update_annotation(ai_note, {"note": "agent thought, corrected", "tags": []})
     assert adapter._read_edited() == {ai_note}
+
+
+@needs_agents
+def test_an_agent_note_is_a_suggestion_until_the_analyst_confirms_it(rt, event_log):
+    ai = rt.register_agent("claude", model="claude-test-1")
+    state_id = _step(rt, event_log)
+    with rt.acting_as(ai):
+        ai_note = _annotate(rt, state_id, "agent thought")
+    human_note = _annotate(rt, state_id, "my thought")
+    adapter = PmprovAdapter(rt)
+    assert [a.confirmed for a in adapter.get_tree().nodes[state_id].annotations] == [None, None]
+
+    assert adapter.confirm_annotation(ai_note) is True
+    notes = {a.annotation_id: a for a in adapter.get_tree().nodes[state_id].annotations}
+    assert notes[ai_note].confirmed["by"] == adapter._author.display_name and notes[ai_note].confirmed["time"]
+    assert notes[human_note].confirmed is None
+    again = {a.annotation_id: a for a in PmprovAdapter(rt).get_tree().nodes[state_id].annotations}
+    assert again[ai_note].confirmed is not None and again[human_note].confirmed is None  # kept for a new session
+    assert adapter._confirmed_path().name == "note_confirmed.json" and adapter._confirmed_path().exists()
+
+
+@needs_agents
+def test_only_an_ai_note_that_exists_can_be_confirmed_and_the_first_confirmation_stays(rt, event_log):
+    ai = rt.register_agent("claude", model="claude-test-1")
+    state_id = _step(rt, event_log)
+    with rt.acting_as(ai):
+        ai_note = _annotate(rt, state_id, "agent thought")
+    human_note = _annotate(rt, state_id, "my thought")
+    adapter = PmprovAdapter(rt)
+
+    assert adapter.confirm_annotation(human_note) is False
+    assert adapter.confirm_annotation("nope") is False
+    assert adapter._read_confirmed() == {}
+    adapter.confirm_annotation(ai_note)
+    first = adapter._read_confirmed()[ai_note]
+    adapter.confirm_annotation(ai_note)
+    assert adapter._read_confirmed()[ai_note] == first
+
+
+@needs_agents
+def test_deleting_a_confirmed_note_forgets_its_confirmation_and_an_edit_keeps_it(rt, event_log):
+    ai = rt.register_agent("claude", model="claude-test-1")
+    state_id = _step(rt, event_log)
+    with rt.acting_as(ai):
+        ai_note = _annotate(rt, state_id, "agent thought")
+    adapter = PmprovAdapter(rt)
+    adapter.confirm_annotation(ai_note)
+    adapter.update_annotation(ai_note, {"note": "agent thought, corrected", "tags": []})
+    [note] = adapter.get_tree().nodes[state_id].annotations
+    assert note.confirmed is not None and note.edited_by_analyst is True
+
+    adapter.remove_annotation(ai_note)
+    assert adapter._read_confirmed() == {}

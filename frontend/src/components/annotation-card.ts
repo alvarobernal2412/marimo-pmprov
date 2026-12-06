@@ -1,7 +1,9 @@
 import type { AnnotationJson } from "../types";
 import { tagChip } from "./tag-chip";
 import { artifactBadge } from "./artifact-badge";
-import { formatTimestamp, isAgentNote } from "../annotations";
+import { confirmedLabel, formatTimestamp, isAgentNote, isConfirmed } from "../annotations";
+import { newRequestId } from "../chat-items";
+import { sendChatRequest } from "../chat-requests";
 import { agentBadge } from "./agent-badge";
 import { icon } from "./icons";
 
@@ -120,8 +122,6 @@ export function annotationCard(
     const text = annotation.note || annotation.title;
     title.textContent = open ? label || preview(text) : label ? `${label}: ${preview(text)}` : preview(text);
     line.appendChild(title);
-    const byAgent = isAgentNote(annotation) ? agentBadge(annotation.author) : null;
-    if (byAgent) line.appendChild(byAgent);
     const time = document.createElement("time");
     time.className = "pw-timestamp";
     time.dateTime = annotation.timestamp;
@@ -129,6 +129,19 @@ export function annotationCard(
     time.textContent = formatTimestamp(annotation.timestamp);
     line.appendChild(time);
     summary.appendChild(line);
+
+    // who wrote it and whether the analyst confirmed it, on a line of their own so that the text keeps the full width
+    if (isAgentNote(annotation)) {
+      const meta = document.createElement("span");
+      meta.className = "pw-ann-meta";
+      const badge = agentBadge(annotation.author);
+      if (badge) meta.appendChild(badge);
+      const state = document.createElement("span");
+      state.className = "pw-ann-state";
+      state.textContent = isConfirmed(annotation) ? confirmedLabel(annotation) : "Suggestion, not confirmed yet";
+      meta.appendChild(state);
+      summary.appendChild(meta);
+    }
 
     if (annotation.tags.length > 0) {
       const tags = document.createElement("span");
@@ -176,6 +189,15 @@ export function annotationCard(
       actions.appendChild(replayBtn);
       return;
     }
+    if (isAgentNote(annotation) && !isConfirmed(annotation)) {
+      const confirm = smallButton("Confirm", "pw-confirm-btn", () => {
+        // the same request the chat sends: the panel keeps the confirmation and the tree comes back with it
+        sendChatRequest(model, { id: newRequestId(), kind: "note_confirm", annotation_id: id });
+      });
+      confirm.setAttribute("aria-label", "Confirm the annotation");
+      confirm.title = "Confirm: add this agent annotation to the Annotations tab and the report";
+      actions.appendChild(confirm);
+    }
     actions.appendChild(iconButton("edit", "Edit annotation", "pw-edit-btn", renderEdit));
     actions.appendChild(iconButton("trash", "Delete annotation", "pw-delete-btn", renderConfirmDelete));
   }
@@ -214,10 +236,12 @@ export function annotationCard(
     actions.appendChild(
       smallButton("Save", "pw-save-btn", () => {
         const edited = (model.get("edited_annotations") as Record<string, AnnotationJson>) ?? {};
+        // the copy carries no confirmation: that is the tree's, and a copy made now would be stale after a later Confirm
+        const { confirmed: _confirmed, ...text } = annotation;
         model.set("edited_annotations", {
           ...edited,
           [id]: {
-            ...annotation,
+            ...text,
             title: noteField.value.slice(0, 40) || "Untitled annotation",
             note: noteField.value,
             tags: parseTags(tagField.value),

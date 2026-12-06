@@ -166,7 +166,7 @@ def test_demo_source_is_flagged_once_instead_of_failing_per_annotation(monkeypat
     assert seen["stores_outputs"] is False
 
 
-def test_author_is_listed_per_entry_only_with_several_authors():
+def test_every_entry_names_its_author_and_the_byline_lists_them_when_asked():
     def rows_by(*names):
         commits = [
             {"stateId": "s2", "annotation": {**_annotation(f"a{i}", f"n{i}", f"2026-01-0{i + 1}T10:00:00Z"), "author": {"display_name": name}}}
@@ -175,9 +175,11 @@ def test_author_is_listed_per_entry_only_with_several_authors():
         return collect_rows(TREE, commits, [], {}, {})
 
     one = text_of(build_pdf(rows_by("Alice", "Alice"), None, compress=False, include_authors=True))
-    assert one.count("Alice") == 1  # byline only
+    assert one.count("Alice") == 3  # the byline, and each of the two entries
     two = text_of(build_pdf(rows_by("Alice", "Bob"), None, compress=False, include_authors=True))
     assert two.count("Alice") == 2 and two.count("Bob") == 2
+    plain = text_of(build_pdf(rows_by("Alice", "Bob"), None, compress=False))
+    assert plain.count("Alice") == 1 and plain.count("Bob") == 1  # no byline, still the entries
 
 
 def test_a_picked_table_is_drawn_from_its_snapshot_not_from_the_state_it_was_recorded_at():
@@ -635,3 +637,31 @@ def test_notes_of_an_ai_agent_are_left_out_of_the_report():
     assert [r.annotation["annotationId"] for r in rows] == ["h-1"]
     text = text_of(build_pdf(rows, None, compress=False))
     assert "my remark" in text and "agent remark" not in text
+
+
+def test_a_confirmed_agent_note_is_in_the_report_marked_as_such_and_an_unconfirmed_one_is_not():
+    agent = {"display_name": "claude", "agent_type": "ai"}
+    suggestion = {**_annotation("ai-1", "unconfirmed remark", "2026-01-01T10:00:00Z"), "author": agent}
+    confirmed = {
+        **_annotation("ai-2", "confirmed remark", "2026-01-01T11:00:00Z"), "author": agent,
+        "confirmed": {"by": "Ana Analyst", "time": "2026-01-01T12:00:00+00:00"},
+    }
+    human = {**_annotation("h-1", "my remark", "2026-01-01T09:00:00Z"), "author": {"display_name": "Ana Analyst", "agent_type": "human"}}
+    tree = {"nodes": {"s1": _node("s1", None, "load", annotations=[suggestion, confirmed, human])}}
+
+    rows = collect_rows(tree, [], [], {}, {})
+
+    assert [r.annotation["annotationId"] for r in rows] == ["h-1", "ai-2"]
+    text = text_of(build_pdf(rows, None, compress=False))
+    assert "confirmed remark" in text and "unconfirmed remark" not in text
+    assert "Agent, confirmed by Ana Analyst" in text
+
+
+def test_an_edited_suggestion_that_is_confirmed_afterwards_is_in_the_report():
+    agent = {"display_name": "claude", "agent_type": "ai"}
+    stale_copy = {**_annotation("ai-1", "reworded", "2026-01-01T10:00:00Z"), "author": agent, "confirmed": None, "editedByAnalyst": True}
+    fresh = {**stale_copy, "note": "agent text", "confirmed": {"by": "Ana", "time": "2026-01-01T12:00:00+00:00"}}
+    tree = {"nodes": {"s1": _node("s1", None, "load", annotations=[fresh])}}
+    rows = collect_rows(tree, [], [], {"ai-1": stale_copy}, {})
+    assert [r.annotation["annotationId"] for r in rows] == ["ai-1"]
+    assert rows[0].annotation["note"] == "reworded" and rows[0].annotation["confirmed"]["by"] == "Ana"

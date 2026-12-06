@@ -20,6 +20,7 @@ import json
 import os
 import threading
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,7 @@ _KEPT_SNAPSHOT_KINDS = ('table', 'text')
 _PICKED_FILE = 'picked_elements.json'
 _TAGS_FILE = 'note_tags.json'
 _EDITED_FILE = 'note_edited.json'
+_CONFIRMED_FILE = 'note_confirmed.json'
 
 _SNAPSHOT_CACHE_SIZE = 6  # restored artifact versions kept in memory
 _DEFAULT_TAG_COLOR = "#64748B"
@@ -146,6 +148,7 @@ class PmprovAdapter:
         self._picked_lock = threading.Lock()
         self._tags_lock = threading.Lock()
         self._edited_lock = threading.Lock()
+        self._confirmed_lock = threading.Lock()
         # the settings last recorded for each table's chart (by the table's name), so a chart that has not changed is not recorded
         # again; read from the stored history the first time, so a restarted notebook does not repeat what it already holds
         self._chart_lock = threading.Lock()
@@ -497,6 +500,7 @@ class PmprovAdapter:
         ]
         own_tags = self._read_note_tags()
         edited = self._read_edited()
+        confirmed = self._read_confirmed()
         whole_step = [ArtifactRef(artifact_id=state_id, artifact_name=state_id, granularity="dataset")]
         picked = self._read_picked()
 
@@ -514,9 +518,17 @@ class PmprovAdapter:
                 author=self._author_of(a.get("agent_id")),
                 timestamp=a["created_at"],
                 edited_by_analyst=a["annotation_id"] in edited,
+                confirmed=self._confirmation(confirmed, a),
             )
             for a in raw_annotations
         ]
+
+    def _confirmation(self, confirmed: dict, stored: dict) -> dict | None:
+        """The confirmation kept for a stored annotation, only when an AI agent wrote it (a person's annotation needs none)."""
+        entry = confirmed.get(stored["annotation_id"])
+        if not isinstance(entry, dict) or self._author_of(stored.get("agent_id")).agent_type != AI_AGENT_TYPE:
+            return None
+        return {"by": str(entry.get("by", "")), "time": str(entry.get("time", ""))}
 
     def _author_of(self, agent_id: str | None) -> Agent:
         """Who wrote an annotation: the agent stored with it (resolved through the history's agents); the session's human when the
@@ -653,6 +665,43 @@ class PmprovAdapter:
             scratch.write_text(json.dumps(sorted(ids)), encoding="utf-8")
             os.replace(scratch, path)
 
+    # An agent's annotation is a suggestion until the analyst confirms it. pmprov has no such notion, so who confirmed it and when is kept
+    # in a fourth small file next to the database ({annotation id: {"by", "time"}}), written like note_edited.json.
+    def _confirmed_path(self) -> Path:
+        return Path(self._rt.storage.db_path).parent / _CONFIRMED_FILE
+
+    def _read_confirmed(self) -> dict:
+        try:
+            stored = json.loads(self._confirmed_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return stored if isinstance(stored, dict) else {}
+
+    def _write_confirmed(self, annotation_id: str, entry: dict | None) -> None:
+        with self._confirmed_lock:
+            confirmed = self._read_confirmed()
+            if entry is None:
+                if confirmed.pop(annotation_id, None) is None:
+                    return
+            else:
+                confirmed[annotation_id] = entry
+            path = self._confirmed_path()
+            scratch = path.with_name(path.name + ".tmp")
+            scratch.write_text(json.dumps(confirmed, sort_keys=True), encoding="utf-8")
+            os.replace(scratch, path)
+
+    def confirm_annotation(self, annotation_id: str) -> bool:
+        """The analyst confirms an agent's annotation: it joins the Annotations tab and the report, as written by the agent and confirmed
+        by her. Nothing happens (False) for an annotation that does not exist or was not written by an AI agent."""
+        state_id = self._annotation_state(annotation_id)
+        stored = self._stored_annotation(state_id, annotation_id)
+        if stored is None or self._author_of(stored.get("agent_id")).agent_type != AI_AGENT_TYPE:
+            return False
+        if annotation_id not in self._read_confirmed():  # a second click keeps who confirmed it first
+            self._write_confirmed(annotation_id, {"by": self._author.display_name, "time": datetime.now(timezone.utc).isoformat()})
+        self._mark_annotations_dirty(state_id)
+        return True
+
     @staticmethod
     def _kept_snapshot(ref: dict) -> dict:
         snapshot = ref.get("snapshot")
@@ -718,6 +767,7 @@ class PmprovAdapter:
         self._forget_picked(annotation_id)
         self._forget_note_tags(annotation_id)
         self._remember_edited(annotation_id, False)
+        self._write_confirmed(annotation_id, None)
         self._note_states.pop(annotation_id, None)
         self._mark_annotations_dirty(state_id)
         if state_id is None:

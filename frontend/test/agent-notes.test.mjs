@@ -13,7 +13,8 @@ async function load(entry) {
   });
   return import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
 }
-const { isAgentNote, splitNotes, collectAnnotations } = await load("annotations.ts");
+const { isAgentNote, splitNotes, collectAnnotations, isConfirmed, isListedNote, confirmedLabel } = await load("annotations.ts");
+const { itemSignature } = await load("chat-items.ts");
 const { agentBadgeText } = await load("components/agent-badge.ts");
 
 const note = (id, agentType, timestamp = "2026-01-01T10:00:00Z", extra = {}) => ({
@@ -74,4 +75,58 @@ test("only an AI step gets a badge, naming the model when there is one", () => {
   assert.equal(agentBadgeText({ agent_id: "h", agent_type: "human", display_name: "ana" }), null);
   assert.equal(agentBadgeText(null), null);
   assert.equal(agentBadgeText(undefined), null);
+});
+
+const confirmedBy = (by) => ({ confirmed: { by, time: "2026-01-02T10:00:00Z" } });
+
+test("an agent annotation is listed only once the analyst has confirmed it, and says so", () => {
+  const suggestion = note("a1", "ai");
+  const confirmed = note("a2", "ai", "2026-01-01T10:00:00Z", confirmedBy("Ana"));
+  const human = note("h1", "human");
+  assert.deepEqual([suggestion, confirmed, human].map(isListedNote), [false, true, true]);
+  assert.deepEqual([suggestion, confirmed, human].map(isConfirmed), [false, true, false]);
+  assert.equal(confirmedLabel(confirmed), "Agent, confirmed by Ana");
+  assert.equal(confirmedLabel(suggestion), "");
+  assert.equal(confirmedLabel(human), "");
+  assert.equal(isConfirmed({ ...note("a3", "ai"), confirmed: { by: "", time: "" } }), false);
+  assert.equal(isConfirmed({ ...note("h2", "human"), ...confirmedBy("Ana") }), false, "only an agent's annotation is confirmed");
+});
+
+test("the groups of a step: the analyst's, the agents' (all) and the ones the history lists", () => {
+  const notes = [note("h1", "human"), note("a1", "ai"), note("a2", "ai", "2026-01-01T10:00:00Z", confirmedBy("Ana"))];
+  const { human, agent, listed } = splitNotes(notes);
+  assert.deepEqual(human.map((n) => n.annotationId), ["h1"]);
+  assert.deepEqual(agent.map((n) => n.annotationId), ["a1", "a2"]);
+  assert.deepEqual(listed.map((n) => n.annotationId), ["h1", "a2"]);
+});
+
+test("a confirmed agent annotation is a row of the Annotations tab, in time order, and keeps its confirmation", () => {
+  const tree = {
+    nodes: {
+      s1: nodeOf("s1", [
+        note("h-late", "human", "2026-01-01T12:00:00Z"),
+        note("a-confirmed", "ai", "2026-01-01T11:00:00Z", confirmedBy("Ana")),
+        note("a-suggestion", "ai", "2026-01-01T10:30:00Z"),
+      ]),
+    },
+  };
+  const rows = collectAnnotations(modelOf({}), tree);
+  assert.deepEqual(rows.map((r) => r.annotation.annotationId), ["a-confirmed", "h-late"]);
+  assert.equal(rows[0].annotation.confirmed.by, "Ana");
+});
+
+test("a confirmation is a change of a chat annotation's signature", () => {
+  const item = { id: "n", role: "note", text: "t", time: "x", annotation_id: "a1" };
+  assert.notEqual(itemSignature(item), itemSignature({ ...item, confirmed: true }));
+});
+
+test("an agent annotation edited first and confirmed afterwards is listed as confirmed", () => {
+  const fresh = { ...note("a1", "ai", "2026-01-01T10:00:00Z", confirmedBy("Ana")), note: "agent text" };
+  const staleCopy = { ...note("a1", "ai"), note: "reworded", editedByAnalyst: true, confirmed: null };
+  const tree = { nodes: { s1: nodeOf("s1", [fresh]) } };
+  const rows = collectAnnotations(modelOf({ edited_annotations: { a1: staleCopy } }), tree);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].annotation.note, "reworded");
+  assert.equal(rows[0].annotation.confirmed.by, "Ana");
+  assert.equal(isListedNote(tree.nodes.s1.annotations[0]), true);
 });

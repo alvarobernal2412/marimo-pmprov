@@ -17,7 +17,7 @@ from provenance_widget.builder_state import valid_builder_state
 from provenance_widget.chat_context import CONTEXT_MAX_FILES, clean_framing, decode_context_file, safe_file_name
 from provenance_widget.chart_tables import chart_layout, table_cells
 from provenance_widget.element_snapshot import SNAPSHOT_IMAGE_MAX_BYTES
-from provenance_widget.interfaces import EmptyProvenanceSource, ProvenanceSource
+from provenance_widget.interfaces import EmptyProvenanceSource, ProvenanceSource, confirmation_of, is_agent_note
 from provenance_widget.serialize import tree_to_json
 from provenance_widget.snapshot import INITIAL_STATE, Snapshot
 from provenance_widget.visualize import enable_chart_builder
@@ -255,7 +255,8 @@ class ProvenancePanel:
         self._live_sent_at = 0.0
         if chat is not None:
             self.widget.chat_enabled = True
-            self.widget.observe(self._on_chat_request, names="chat_request")
+        # the Inspector's Confirm button also works with no chat provider; every other request needs one (see _on_chat_request)
+        self.widget.observe(self._on_chat_request, names="chat_request")
         # Sources like PmprovAdapter grow on their own as the notebook runs
         # (a live pmprov RuntimeTracker being traced in the background) — for
         # those, poll and push updates automatically so tracked cells don't
@@ -517,6 +518,8 @@ class ProvenancePanel:
         request_id, kind = request.get("id"), request.get("kind")
         if not isinstance(request_id, str) or not request_id or not isinstance(kind, str):
             return
+        if self._chat is None and kind != "note_confirm":
+            return
         with self._chat_lock:
             if request_id in self._chat_handled:
                 return
@@ -557,11 +560,13 @@ class ProvenancePanel:
             self._handle_plan_request(kind, request)
         elif kind in ("framing", "context_add", "context_remove", "new_conversation"):
             self._handle_framing_request(kind, request)
-        elif kind in ("note_edit", "note_delete") and isinstance(annotation_id, str) and annotation_id:
+        elif kind in ("note_edit", "note_delete", "note_confirm") and isinstance(annotation_id, str) and annotation_id:
             if self._mode == "reviewer":  # read-only persona, as for annotations
                 return
             if kind == "note_edit" and isinstance(text, str) and text.strip():
                 self._chat_note_edit(annotation_id, text)
+            elif kind == "note_confirm":
+                self._chat_note_confirm(annotation_id)
             elif kind == "note_delete":
                 self._chat_note_delete(annotation_id)
 
@@ -636,10 +641,45 @@ class ProvenancePanel:
         base = self._find_annotation(annotation_id)
         # an annotation the tree does not know yet: send no tags at all, so the ones it has are left as they are
         base = base if base is not None else {"annotationId": annotation_id}
+        base = {k: v for k, v in base.items() if k != "confirmed"}  # a confirmation is not part of the text the analyst edited
         self.update_annotation(
             annotation_id,
             {**base, "title": text[:40] or "Untitled annotation", "note": text, "editedByAnalyst": True},
         )
+
+    def _chat_note_confirm(self, annotation_id: str) -> None:
+        """The analyst confirmed an agent's annotation (in the chat or in the Inspector): the source keeps it, the provider is told (once, on
+        this thread) and the chat item, if there is one, follows. The tree is then read again, off this thread, so that the annotation
+        shows up in the Annotations tab. A source that cannot keep a confirmation confirms nothing: nothing may say it is confirmed."""
+        known = self._find_annotation(annotation_id)
+        if known is not None and not is_agent_note(known):
+            return  # only an agent's suggestion is confirmed
+        confirm = getattr(self._source, "confirm_annotation", None)
+        if not callable(confirm):
+            _log.warning("This source cannot keep a confirmation, so annotation %r was not confirmed", annotation_id)
+            return
+        try:
+            if confirm(annotation_id) is False:
+                return  # the source holds no such agent annotation
+        except Exception:
+            _log.warning("Could not confirm annotation %r", annotation_id, exc_info=True)
+            return
+        if known is None or confirmation_of(known) is None:  # the tree decides whether this is news
+            self._chat_follow_up(self._chat_follows_confirm, annotation_id)
+        self._run_write(self._refresh_after, annotation_id)
+
+    def _refresh_after(self, annotation_id: str) -> None:
+        try:
+            self.refresh()
+        except Exception:
+            _log.warning("Could not read the history after confirming annotation %r", annotation_id, exc_info=True)
+
+    def _chat_follows_confirm(self, annotation_id: str) -> None:
+        method = getattr(self._chat, "note_confirmed", None) if self._chat is not None else None
+        if callable(method):
+            method(annotation_id)
+        if self._chat is not None and self._chat_note_item(annotation_id) is not None:
+            self._chat_patch_note(annotation_id, lambda item: {**item, "confirmed": True})
 
     def _chat_note_delete(self, annotation_id: str) -> None:
         self.remove_annotation(annotation_id)  # `_on_removed_changed` follows up in the chat

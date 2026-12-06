@@ -643,6 +643,74 @@ def _panel_with_an_agent_note(source, provider):
     return panel
 
 
+def test_confirming_an_agent_note_keeps_it_tells_the_provider_and_marks_the_item():
+    source, provider = ConfirmingSource(), Confirming()
+    panel = _panel_with_an_agent_note(source, provider)
+    request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    panel.widget.chat_request = request
+    panel.widget.chat_request = request
+    panel.wait_for_persistence(5)
+    assert source.confirmed == ["n1"]
+    assert provider.of("note_confirmed") == [("note_confirmed", "n1")]
+    assert panel.widget.chat_items[0]["confirmed"] is True and panel.widget.chat_items[0]["text"] == "agent text"
+    assert panel.widget.chat_items[1]["id"] == "i2"
+
+
+def test_an_edit_after_the_confirmation_keeps_the_item_confirmed():
+    panel = _panel_with_an_agent_note(ConfirmingSource(), Confirming())
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    panel.widget.chat_request = {"id": "e1", "kind": "note_edit", "annotation_id": "n1", "text": "reworded"}
+    panel.wait_for_persistence(5)
+    assert panel.widget.chat_items[0]["text"] == "reworded" and panel.widget.chat_items[0]["confirmed"] is True
+
+
+def test_only_an_agent_note_the_source_knows_is_confirmed():
+    source, provider = ConfirmingSource(), Confirming()
+    panel = _panel_with_an_agent_note(source, provider)
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "h1"}  # the analyst's own annotation
+    panel.wait_for_persistence(5)
+    assert source.confirmed == [] and provider.of("note_confirmed") == []
+
+    refusing, provider = ConfirmingSource(result=False), Confirming()
+    other = _panel_with_an_agent_note(refusing, provider)
+    other.widget.chat_request = {"id": "c2", "kind": "note_confirm", "annotation_id": "n1"}
+    other.wait_for_persistence(5)
+    assert refusing.confirmed == ["n1"] and provider.of("note_confirmed") == []
+    assert "confirmed" not in other.widget.chat_items[0]
+
+
+def test_confirming_claims_nothing_when_the_source_cannot_keep_it_and_is_not_for_reviewers():
+    provider = Confirming()
+    panel = _panel_with_an_agent_note(RecordingSource(), provider)  # the source has no confirm_annotation
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    panel.wait_for_persistence(5)
+    assert panel.widget.chat_status["status"] == "idle"
+    assert "confirmed" not in panel.widget.chat_items[0] and provider.of("note_confirmed") == []
+
+    plain = _panel_with_an_agent_note(ConfirmingSource(), FakeProvider())  # the provider has no note_confirmed
+    plain.widget.chat_request = {"id": "c2", "kind": "note_confirm", "annotation_id": "n1"}
+    plain.wait_for_persistence(5)
+    assert plain.widget.chat_status["status"] == "idle" and plain.widget.chat_items[0]["confirmed"] is True
+
+    source, provider = ConfirmingSource(), Confirming()
+    reviewer = ProvenancePanel(source=source, chat=provider, mode="reviewer")
+    reviewer.chat_set_items([item("i1", "t", "note", annotation_id="n1")])
+    reviewer.widget.chat_request = {"id": "c3", "kind": "note_confirm", "annotation_id": "n1"}
+    assert source.confirmed == [] and "confirmed" not in reviewer.widget.chat_items[0]
+
+
+def test_a_provider_that_fails_to_follow_a_confirmation_does_not_undo_it():
+    class Broken(Confirming):
+        def note_confirmed(self, annotation_id):
+            raise OSError("conversation file is locked")
+
+    source = ConfirmingSource()
+    panel = _panel_with_an_agent_note(source, Broken())
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    panel.wait_for_persistence(5)
+    assert source.confirmed == ["n1"] and panel.widget.chat_status["status"] == "idle"
+
+
 SAFE_NAMES = [
     ("../x.md", "x.md"),
     ("C:\x5ca\x5cb\x5cInforme final.PDF", "Informe final.pdf"),
@@ -713,3 +781,57 @@ def test_go_and_the_plan_first_switch_wait_while_the_agent_works():
     panel.widget.chat_request = {"id": "g2", "kind": "plan_go", "item_id": "p1"}
     assert provider.of("approve_plan") == [("approve_plan", "p1")]
 
+
+def test_the_provider_is_told_even_when_the_chat_has_no_item_for_the_annotation():
+    source, provider = ConfirmingSource(), Confirming()
+    panel = _panel_with_an_agent_note(source, provider)
+    panel.chat_set_items([item("i2", "tail")])  # e.g. after "New conversation": the annotation's item is gone
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    assert source.confirmed == ["n1"] and provider.of("note_confirmed") == [("note_confirmed", "n1")]
+
+
+def test_an_annotation_the_tree_already_shows_as_confirmed_is_not_reported_again():
+    source, provider = ConfirmingSource(), Confirming()
+    panel = _panel_with_an_agent_note(source, provider)
+    panel.widget.tree["nodes"]["s1"]["annotations"][0]["confirmed"] = {"by": "Ana", "time": "t"}
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    assert provider.of("note_confirmed") == []
+
+
+def test_the_provider_is_told_on_the_thread_of_the_request_even_with_a_live_source():
+    class Live(ConfirmingSource):
+        def settle(self):  # a live source: its writes go to a worker thread
+            pass
+
+    seen: list[threading.Thread] = []
+
+    class Where(Confirming):
+        def note_confirmed(self, annotation_id):
+            seen.append(threading.current_thread())
+
+    panel = _panel_with_an_agent_note(Live(), Where())
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    panel.wait_for_persistence(5)
+    assert seen == [threading.current_thread()]
+
+
+def test_a_confirmation_works_on_a_panel_without_a_chat_provider():
+    source = ConfirmingSource()
+    panel = ProvenancePanel(source=source)
+    panel.widget.tree = {"rootId": "s1", "nodes": {"s1": {"stateId": "s1", "annotations": [
+        {"annotationId": "n1", "title": "t", "note": "x", "tags": [], "artifacts": [], "author": AGENT}]}}}
+    panel.widget.chat_request = {"id": "c1", "kind": "note_confirm", "annotation_id": "n1"}
+    panel.wait_for_persistence(5)
+    assert source.confirmed == ["n1"]
+    panel.widget.chat_request = {"id": "s1", "kind": "send", "text": "hi"}  # nothing else is listened to without a provider
+    assert panel.widget.chat_status["status"] == "idle"
+
+
+def test_a_chat_edit_does_not_carry_a_stale_confirmation_into_the_stored_copy():
+    source = ConfirmingSource()
+    panel = _panel_with_an_agent_note(source, Confirming())
+    panel.widget.tree["nodes"]["s1"]["annotations"][0]["confirmed"] = None
+    panel.widget.chat_request = {"id": "e1", "kind": "note_edit", "annotation_id": "n1", "text": "reworded"}
+    panel.wait_for_persistence(5)
+    [(_, annotation)] = source.updated
+    assert "confirmed" not in annotation

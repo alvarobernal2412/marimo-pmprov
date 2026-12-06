@@ -49,6 +49,7 @@ def tree_to_json(tree: ProvenanceTree) -> dict:
                     "author": a["author"],
                     "timestamp": a["timestamp"],
                     "editedByAnalyst": a["edited_by_analyst"],
+                    "confirmed": a["confirmed"],
                 }
                 for a in node_dict["annotations"]
             ],

@@ -680,20 +680,23 @@ function createDrawer(mount: Mount): Drawer {
     }
   }
 
-  function noteCard(): { card: HTMLElement; actions: HTMLElement } {
+  function noteCard(confirmed: boolean): { card: HTMLElement; actions: HTMLElement } {
     const card = div("note-card");
     const headRow = div("note-head");
     const label = div("note-label", "span");
-    label.textContent = "Annotation";
+    label.textContent = confirmed ? "Annotation, confirmed" : "Suggestion";
     headRow.appendChild(label);
     card.appendChild(headRow);
     return { card, actions: headRow };
   }
 
   function fillNote(node: HTMLElement, item: ChatItem): void {
-    const { card, actions } = noteCard();
+    const { card, actions } = noteCard(item.confirmed === true);
     const annotationId = item.annotation_id;
-    if (annotationId && model.get("mode") !== "reviewer") {
+    if (annotationId && !isReviewer()) {
+      if (item.confirmed !== true) {
+        actions.append(keyed(iconButton("check", "Confirm the annotation", () => request("note_confirm", { annotation_id: annotationId })), "note-confirm"));
+      }
       actions.append(
         keyed(iconButton("pencil", "Edit the annotation", () => editNote(node, item, annotationId)), "note-edit"),
         keyed(iconButton("trash", "Delete the annotation", () => confirmDelete(node, item, annotationId)), "note-delete"),
@@ -712,7 +715,7 @@ function createDrawer(mount: Mount): Drawer {
 
   function editNote(node: HTMLElement, item: ChatItem, annotationId: string): void {
     node.textContent = "";
-    const { card } = noteCard();
+    const { card } = noteCard(item.confirmed === true);
     const field = document.createElement("textarea");
     field.className = "edit";
     field.rows = 1;
@@ -737,7 +740,7 @@ function createDrawer(mount: Mount): Drawer {
   // asks once, inside the card
   function confirmDelete(node: HTMLElement, item: ChatItem, annotationId: string): void {
     node.textContent = "";
-    const { card } = noteCard();
+    const { card } = noteCard(item.confirmed === true);
     const body = div("note-body");
     renderMarkdown(body, item.text);
     const ask = div("confirm");

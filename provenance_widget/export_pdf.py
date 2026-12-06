@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape
 
 from . import element_snapshot
 from .element_snapshot import figure_png
-from .interfaces import is_agent_note
+from .interfaces import confirmation_of, is_listed_note
 from .report_targets import MARK_EDGE, describe, mark_figure
 
 _FONT_DIR = Path(__file__).parent / "fonts"
@@ -64,7 +64,7 @@ def collect_rows(
 
     Mirrors the sidebar's list (`collectAnnotations` in the frontend): a
     committed annotation also comes back stored on its tree node, and only the
-    commit's version is kept. Annotations of an AI agent are left out, as in the list.
+    commit's version is kept. Annotations of an AI agent are left out until the analyst has confirmed them, as in the list.
     """
     nodes = tree.get("nodes") or {}
     hidden = set(removed)
@@ -74,10 +74,16 @@ def collect_rows(
 
     def add(state_id: str, annotation: dict) -> None:
         annotation_id = annotation.get("annotationId")
-        if annotation_id in hidden or annotation_id in seen or is_agent_note(annotation):
+        if annotation_id in hidden or annotation_id in seen or not is_listed_note(annotation):
             return
         seen.add(annotation_id)
-        entries.append((state_id, {**annotation, **edited.get(annotation_id, {})}))
+        merged = {**annotation, **edited.get(annotation_id, {})}
+        # a confirmation is the tree's to say: the copy kept when she edited the suggestion predates it
+        if "confirmed" in annotation:
+            merged["confirmed"] = annotation["confirmed"]
+        else:
+            merged.pop("confirmed", None)
+        entries.append((state_id, merged))
 
     for commit in commits:
         add(commit.get("stateId"), commit.get("annotation") or {})
@@ -692,8 +698,10 @@ def build_pdf(
             meta.append(f"Step {row.step}" + (f": {_operation_label(row.operation)}" if row.operation else ""))
         else:
             meta.append("Step not recorded")
-        author = (annotation.get("author") or {}).get("display_name")
-        if include_authors and author and len(authors) > 1:  # with a single author, the byline already says it
+        # every entry names who wrote it; an agent's annotation, who confirmed it
+        confirmed = confirmation_of(annotation)
+        author = f"Agent, confirmed by {confirmed['by']}" if confirmed else (annotation.get("author") or {}).get("display_name")
+        if author:
             meta.append(author)
         block: list = [
             Paragraph(

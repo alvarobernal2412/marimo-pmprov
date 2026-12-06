@@ -147,7 +147,7 @@ export function renderReplayBar(container: HTMLElement, model: AnyModel): void {
   }
   const count = document.createElement("div");
   count.className = "pw-replay-delta";
-  const noteCount = splitNotes(node.annotations).human.length;
+  const noteCount = splitNotes(node.annotations).listed.length;
   count.textContent = `${noteCount} annotation${noteCount === 1 ? "" : "s"} on this state`;
   detail.appendChild(count);
   bar.appendChild(detail);

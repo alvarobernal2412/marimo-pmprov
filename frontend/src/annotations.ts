@@ -10,16 +10,36 @@ export function isAiAgent(agent: AgentJson | null | undefined): boolean {
   return agent?.agent_type === "ai";
 }
 
-// An annotation written by an AI agent. The Annotations tab, its count and order leave these out; they show where a step is inspected.
+// An annotation written by an AI agent. Until the analyst confirms it, the Annotations tab, its count and order leave it out;
+// it shows where a step is inspected, as a suggestion.
 export function isAgentNote(annotation: AnnotationJson): boolean {
   return isAiAgent(annotation.author);
 }
 
-// A step's annotations as two groups, each in the order given: the analyst's own and the agents'.
-export function splitNotes(annotations: readonly AnnotationJson[]): { human: AnnotationJson[]; agent: AnnotationJson[] } {
+// An agent's annotation that the analyst confirmed
+export function isConfirmed(annotation: AnnotationJson): boolean {
+  return isAgentNote(annotation) && !!annotation.confirmed?.by;
+}
+
+// Whether the Annotations tab, the counts and the report list it: the analyst's own, and an agent's once confirmed.
+export function isListedNote(annotation: AnnotationJson): boolean {
+  return !isAgentNote(annotation) || isConfirmed(annotation);
+}
+
+// How a confirmed agent annotation is marked ("" for any other)
+export function confirmedLabel(annotation: AnnotationJson): string {
+  return isConfirmed(annotation) ? `Agent, confirmed by ${annotation.confirmed!.by}` : "";
+}
+
+// A step's annotations as groups, each in the order given: the analyst's own (`human`), the agents' (`agent`, confirmed or not) and
+// the ones the history lists (`listed`: the analyst's and the confirmed ones of agents).
+export function splitNotes(
+  annotations: readonly AnnotationJson[],
+): { human: AnnotationJson[]; agent: AnnotationJson[]; listed: AnnotationJson[] } {
   return {
     human: annotations.filter((a) => !isAgentNote(a)),
     agent: annotations.filter(isAgentNote),
+    listed: annotations.filter(isListedNote),
   };
 }
 
@@ -33,7 +53,7 @@ export interface AnnotationRow {
 // the model's own, shared with the tree/inspect views) and is idempotent.
 // Returns the analyst's annotations in time order, oldest first — including commits
 // whose stateId isn't a tree node (e.g. "python"), which have no node to hold them.
-// Agents' annotations stay on their nodes (for the inspector) but are not rows: the list, its count and its order are the analyst's.
+// Agents' annotations stay on their nodes (for the inspector); they are rows once the analyst has confirmed them.
 export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): AnnotationRow[] {
   const removed = new Set((model.get("removed_annotations") as string[]) ?? []);
   const edited = (model.get("edited_annotations") as Record<string, AnnotationJson>) ?? {};
@@ -50,7 +70,8 @@ export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): A
     const id = annotation.annotationId;
     if (removed.has(id) || seen.has(id)) return;
     seen.add(id);
-    const effective = edited[id] ? { ...annotation, ...edited[id] } : annotation;
+    // a confirmation is the tree's to say: the copy kept when the analyst edited the suggestion predates it
+    const effective = edited[id] ? { ...annotation, ...edited[id], confirmed: annotation.confirmed } : annotation;
     rows.push({ stateId, annotation: effective });
     if (tree.nodes[stateId]) {
       (perNode.get(stateId) ?? perNode.set(stateId, []).get(stateId)!).push(effective);
@@ -67,7 +88,7 @@ export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): A
   for (const node of Object.values(tree.nodes)) node.annotations = perNode.get(node.stateId) ?? [];
 
   return rows
-    .filter((row) => !isAgentNote(row.annotation))
+    .filter((row) => isListedNote(row.annotation))
     .sort((a, b) => timeOf(a.annotation.timestamp) - timeOf(b.annotation.timestamp));
 }
 

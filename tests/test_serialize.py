@@ -66,3 +66,12 @@ def test_is_agent_note_reads_a_note_or_its_serialized_form():
     assert not is_agent_note({"author": {"display_name": "A"}})
     assert not is_agent_note({})
     assert is_agent_note(type(human)(**{**human.__dict__, "author": ai}))
+
+
+def test_tree_to_json_carries_the_confirmation_of_a_note():
+    from dataclasses import replace
+
+    tree = MockProvenanceSource().get_tree()
+    assert tree_to_json(tree)["nodes"]["s1"]["annotations"][0]["confirmed"] is None
+    tree.nodes["s1"].annotations[0] = replace(tree.nodes["s1"].annotations[0], confirmed={"by": "Ana", "time": "2026-12-06T10:00:00+00:00"})
+    assert tree_to_json(tree)["nodes"]["s1"]["annotations"][0]["confirmed"] == {"by": "Ana", "time": "2026-12-06T10:00:00+00:00"}

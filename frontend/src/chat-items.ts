@@ -25,6 +25,8 @@ export interface ChatItem {
   live?: boolean;
   // a plan item: open until the analyst answers it
   state?: "open" | "approved" | "replaced";
+  // a note item (an agent's annotation): the analyst confirmed it; until then it is a suggestion
+  confirmed?: boolean;
 }
 
 export interface ChatLive {
@@ -59,7 +61,7 @@ export function replaceItem(items: readonly ChatItem[], item: ChatItem): ChatIte
 
 // What an item looks like as data: when it is the same the node already shows it.
 export function itemSignature(item: ChatItem): string {
-  return JSON.stringify([item.role, item.text, item.time, item.tool, item.allowed, item.ok, item.detail, item.annotation_id, item.cell_id, item.turn, item.state]);
+  return JSON.stringify([item.role, item.text, item.time, item.tool, item.allowed, item.ok, item.detail, item.annotation_id, item.cell_id, item.turn, item.state, item.confirmed]);
 }
 
 // ---- light Markdown, as a small tree. The drawer builds elements from it with createElement and textContent, so markup in a message
