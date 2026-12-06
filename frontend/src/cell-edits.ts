@@ -1,5 +1,5 @@
 // Marks on the cells the agent changed (marimo edit mode): a banner above the cell's code says "Edited by the agent" with a compact
-// diff, or "Added by the agent", and offers Keep and Undo; the cell gets a thin accent bar on its left edge while the edit is pending.
+// diff, or "Added by the agent", and offers Keep and Undo (Undo first asks for an optional reason, in a field of the banner); the cell gets a thin accent bar on its left edge while the edit is pending.
 // The banner lives in the page's cell element but in its own shadow root, so its styles do not reach marimo and marimo's do not
 // reach it. A MutationObserver (as in cell-locks.ts) re-attaches it when marimo re-renders the cell and removes it when the entry
 // leaves `cell_edits`. Started and stopped by the chat drawer's owner, so a panel mounted twice still has one banner per cell.
@@ -18,7 +18,15 @@ export interface CellEditsOptions {
   // true while the agent works: Keep and Undo wait
   busy(): boolean;
   dark(): boolean;
-  onDecision(kind: "edit_keep" | "edit_undo", cellId: string): void;
+  // `reason` is the analyst's words for an undo ("" when she gave none)
+  onDecision(kind: "edit_keep" | "edit_undo", cellId: string, reason?: string): void;
+}
+
+export const REASON_MAX_CHARS = 500;
+
+// What the analyst typed as the reason for an undo: trimmed and kept to a sane length
+export function cleanReason(text: string): string {
+  return text.trim().slice(0, REASON_MAX_CHARS);
 }
 
 export interface CellEditMarks {
@@ -44,6 +52,9 @@ button { font: inherit; padding: 2px 12px; border: none; border-radius: 6px; bac
 button:hover:not(:disabled) { filter: brightness(0.95); }
 button.keep { background: var(--accent); color: var(--accent-fg); }
 button:disabled { opacity: 0.45; cursor: default; }
+.ask { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-left: 16px; }
+.ask input { flex: 1 1 auto; min-width: 0; font: inherit; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.ask input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .diff { margin-top: 8px; max-height: 216px; overflow-x: hidden; overflow-y: auto; border-radius: 6px; background: var(--surface);
   font: 12px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -55,7 +66,22 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .row.gap { color: var(--muted); font-style: italic; padding-left: 24px; }
 `;
 
-function banner(edit: CellEdit, busy: boolean, dark: boolean, decide: (kind: "edit_keep" | "edit_undo") => void): HTMLElement {
+// What the banner asks of the analyst while an Undo is being confirmed: the reason typed so far
+interface Asking {
+  text: string;
+}
+
+interface BannerActions {
+  keep(): void;
+  // the first click on Undo: show the reason field
+  askUndo(): void;
+  cancelUndo(): void;
+  undo(reason: string): void;
+  typed(text: string): void;
+}
+
+// `sent`: the Undo was asked for, so the row waits for the provider (a second Enter or click must not send a second request)
+function banner(edit: CellEdit, busy: boolean, dark: boolean, asking: Asking | null, sent: boolean, actions: BannerActions): HTMLElement {
   const box = document.createElement("div");
   box.className = "banner";
   box.dataset.theme = dark ? "dark" : "light";
@@ -64,18 +90,51 @@ function banner(edit: CellEdit, busy: boolean, dark: boolean, decide: (kind: "ed
   const title = document.createElement("span");
   title.className = "title";
   title.textContent = edit.kind === "added" ? "Added by the agent" : "Edited by the agent";
-  const make = (label: string, className: string, kind: "edit_keep" | "edit_undo"): HTMLButtonElement => {
+  const make = (label: string, className: string, title: string, onClick: () => void): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = className;
     b.textContent = label;
     b.disabled = busy;
-    b.title = busy ? "The agent is working" : label === "Keep" ? "Keep the agent's code" : "Put the previous code back";
-    b.addEventListener("click", () => decide(kind));
+    b.title = busy ? "The agent is working" : title;
+    b.addEventListener("click", onClick);
     return b;
   };
-  head.append(title, make("Keep", "keep", "edit_keep"), make("Undo", "undo", "edit_undo"));
+  head.append(title, make("Keep", "keep", "Keep the agent's code", actions.keep));
+  if (!asking) head.appendChild(make("Undo", "undo", "Put the previous code back", actions.askUndo));
   box.appendChild(head);
+  if (asking) {
+    const ask = document.createElement("div");
+    ask.className = "ask";
+    ask.dataset.ask = "";
+    const reason = document.createElement("input");
+    reason.type = "text";
+    reason.value = asking.text;
+    reason.placeholder = "Why? (optional)";
+    reason.maxLength = REASON_MAX_CHARS;
+    reason.disabled = busy || sent;
+    reason.setAttribute("aria-label", "Reason for undoing this edit (optional)");
+    reason.addEventListener("input", () => actions.typed(reason.value));
+    // the field lives inside marimo's cell: typed keys must not reach marimo's own shortcuts
+    reason.addEventListener("keyup", (event) => event.stopPropagation());
+    reason.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        actions.undo(reason.value);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        actions.cancelUndo();
+      }
+    });
+    const undo = make("Undo", "undo", "Put the previous code back", () => actions.undo(reason.value));
+    const cancel = make("Cancel", "cancel", "Keep the agent's code for now and decide later", actions.cancelUndo);
+    undo.disabled = busy || sent;
+    cancel.disabled = busy || sent;
+    ask.append(reason, undo, cancel);
+    box.appendChild(ask);
+  }
   if (edit.kind === "edited") {
     const diff = document.createElement("div");
     diff.className = "diff";
@@ -114,13 +173,23 @@ interface Mark {
 
 export function startCellEdits(options: CellEditsOptions): CellEditMarks {
   const marks = new Map<string, Mark>();
+  // cells whose Undo is being confirmed, with the reason typed so far; kept here so that a rebuilt banner still shows it
+  const asking = new Map<string, Asking>();
+  // cells whose Undo has been sent; both are forgotten when the edit leaves `cell_edits`
+  const sent = new Set<string>();
+  let wasBusy = false;
   let stopped = false;
   let scheduled = false;
 
-  function drop(id: string): void {
+  // `forget` is false when marimo only made a new element for the cell: what was typed stays for the banner that replaces this one
+  function drop(id: string, forget = true): void {
     const mark = marks.get(id);
     if (!mark) return;
     mark.host.remove();
+    if (forget) {
+      asking.delete(id);
+      sent.delete(id);
+    }
     if (mark.barred) mark.cell.style.boxShadow = mark.previousShadow;
     marks.delete(id);
   }
@@ -136,16 +205,18 @@ export function startCellEdits(options: CellEditsOptions): CellEditMarks {
       return;
     }
     const busy = options.busy();
+    if (wasBusy && !busy) sent.clear(); // the agent is done: an edit that is still pending was not undone, and can be tried again
+    wasBusy = busy;
     const dark = options.dark();
     for (const [id, edit] of wanted) {
       const cell = document.querySelector<HTMLElement>(`.marimo-cell[data-cell-id="${CSS.escape(id)}"]`);
       let mark = marks.get(id);
       if (mark && mark.cell !== cell) {
-        drop(id); // marimo made a new element for the cell
+        drop(id, false); // marimo made a new element for the cell
         mark = undefined;
       }
       if (!cell) continue;
-      const sig = JSON.stringify([edit.kind, edit.before, edit.after, busy, dark]);
+      const sig = JSON.stringify([edit.kind, edit.before, edit.after, busy, dark, asking.has(id), sent.has(id)]);
       if (!mark) {
         const host = document.createElement("div");
         host.setAttribute(ATTR, id);
@@ -156,12 +227,43 @@ export function startCellEdits(options: CellEditsOptions): CellEditMarks {
       if (mark.sig !== sig) {
         mark.sig = sig;
         const root = mark.host.shadowRoot!;
+        const hadFocus = root.activeElement !== null; // a control of this banner has it: it goes to the field that replaces the control
         root.textContent = "";
         const style = document.createElement("style");
         style.textContent = STYLES;
-        root.append(style, banner(edit, busy, dark, (kind) => options.onDecision(kind, id)));
+        root.append(
+          style,
+          banner(edit, busy, dark, asking.get(id) ?? null, sent.has(id), {
+            keep: () => options.onDecision("edit_keep", id),
+            askUndo: () => {
+              asking.set(id, { text: "" });
+              sync();
+              root.querySelector<HTMLInputElement>(".ask input")?.focus();
+            },
+            cancelUndo: () => {
+              asking.delete(id);
+              sync();
+              root.querySelector<HTMLButtonElement>("button.undo")?.focus();
+            },
+            undo: (reason) => {
+              if (sent.has(id)) return;
+              sent.add(id);
+              sync();
+              options.onDecision("edit_undo", id, cleanReason(reason));
+            },
+            typed: (text) => {
+              const current = asking.get(id);
+              if (current) current.text = text;
+            },
+          }),
+        );
+        if (hadFocus && asking.has(id)) root.querySelector<HTMLInputElement>(".ask input")?.focus();
       }
-      if (mark.host.parentElement !== cell) cell.insertBefore(mark.host, cell.firstChild);
+      if (mark.host.parentElement !== cell) {
+        const focused = mark.host.shadowRoot?.activeElement as HTMLElement | null | undefined; // moving the host blurs it
+        cell.insertBefore(mark.host, cell.firstChild);
+        focused?.focus();
+      }
       if (!mark.barred) {
         mark.barred = true;
         mark.previousShadow = cell.style.boxShadow;

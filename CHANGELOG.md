@@ -55,6 +55,10 @@
   composer. The buttons wait while the agent works; an approved or replaced plan says so quietly and has no buttons. Panel side: the item
   role `plan` with `state` (`open`, `approved`, `replaced`), `chat_config(..., plan_first=...)`, the request kind `plan_first` and the
   optional provider method `set_plan_first(on)`.
+- **Undo asks why.** The first click on Undo in the banner of an edited cell shows a field ("Why? (optional)") with Undo and Cancel; Enter
+  or the second click undoes, Escape cancels, and a banner that is redrawn meanwhile keeps what was typed. The request `edit_undo` carries
+  `reason` (trimmed, at most 500 characters, "" when none) and the panel calls `undo_edit(cell_id, reason)`; a provider whose `undo_edit`
+  takes the cell only is still called with the cell only. Keep is unchanged.
 
 ### Changed
 - **The Annotations tab and the PDF hold only the annotations of people.** Annotations of an AI agent are left out of the list, its count and

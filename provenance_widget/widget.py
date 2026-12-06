@@ -110,6 +110,21 @@ def _takes(function, name: str) -> bool:
     return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters)
 
 
+def _takes_reason(undo) -> bool:
+    """Whether a provider's undo_edit takes a second argument, the analyst's reason (one written before reasons takes the cell only)."""
+    try:
+        parameters = list(inspect.signature(undo).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = [p for p in parameters if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    return len(positional) >= 2 or any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters)
+
+
+def _clean_reason(reason) -> str:
+    """The reason that came with an undo: text, trimmed, at most 500 characters; anything else is no reason."""
+    return reason.strip()[:500] if isinstance(reason, str) else ""
+
+
 def _takes_builder(record) -> bool:
     """Whether a source's record_chart accepts marimo's builder state (sources written for 0.12 have no such parameter)."""
     return _takes(record, "builder")
@@ -534,7 +549,10 @@ class ProvenancePanel:
             cell_id = request.get("cell_id")
             method = getattr(chat, "keep_edit" if kind == "edit_keep" else "undo_edit", None)
             if self._mode != "reviewer" and isinstance(cell_id, str) and cell_id and callable(method):
-                method(cell_id)
+                if kind == "edit_undo" and _takes_reason(method):
+                    method(cell_id, _clean_reason(request.get("reason")))
+                else:  # Keep, and an Undo for a provider written before reasons
+                    method(cell_id)
         elif kind in ("plan_go", "plan_first"):
             self._handle_plan_request(kind, request)
         elif kind in ("framing", "context_add", "context_remove", "new_conversation"):

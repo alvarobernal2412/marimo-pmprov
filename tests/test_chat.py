@@ -570,6 +570,47 @@ def test_a_provider_that_fails_on_go_does_not_break_the_panel_and_reviewers_cann
     assert provider.calls == [("attach",)]
 
 
+def test_an_undo_reason_reaches_a_provider_that_takes_it_and_is_cleaned():
+    class Reasoning(FakeProvider):
+        def undo_edit(self, cell_id, reason=""):
+            self.calls.append(("undo_edit", cell_id, reason))
+
+    provider = Reasoning()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    for n, reason in enumerate(["  it broke the filter ", "", None, 7, "x" * 600]):
+        request = {"id": f"u{n}", "kind": "edit_undo", "cell_id": "c1"}
+        if reason is not None:
+            request["reason"] = reason
+        panel.widget.chat_request = request
+    assert provider.of("undo_edit") == [
+        ("undo_edit", "c1", "it broke the filter"), ("undo_edit", "c1", ""), ("undo_edit", "c1", ""), ("undo_edit", "c1", ""),
+        ("undo_edit", "c1", "x" * 500),
+    ]
+
+
+def test_an_undo_reason_is_dropped_for_a_provider_whose_undo_takes_the_cell_only():
+    class Old(FakeProvider):
+        def undo_edit(self, cell_id):
+            self.calls.append(("undo_edit", cell_id))
+
+    provider = Old()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.widget.chat_request = {"id": "u1", "kind": "edit_undo", "cell_id": "c1", "reason": "because"}
+    assert provider.of("undo_edit") == [("undo_edit", "c1")]
+    assert panel.widget.chat_status["status"] == "idle"
+
+
+def test_keep_never_carries_a_reason():
+    class Both(FakeProvider):
+        def keep_edit(self, cell_id):
+            self.calls.append(("keep_edit", cell_id))
+
+    provider = Both()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.widget.chat_request = {"id": "k1", "kind": "edit_keep", "cell_id": "c1", "reason": "ignored"}
+    assert provider.of("keep_edit") == [("keep_edit", "c1")]
+
+
 class Confirming(FakeProvider):
     def note_confirmed(self, annotation_id):
         self.calls.append(("note_confirmed", annotation_id))

@@ -498,8 +498,8 @@ function createDrawer(mount: Mount): Drawer {
     edits: () => (model.get("cell_edits") as CellEdit[] | undefined) ?? [],
     busy: () => !canSend(status()),
     dark: themeIsDark,
-    onDecision: (kind, cellId) => {
-      if (canSend(status())) request(kind, { cell_id: cellId });
+    onDecision: (kind, cellId, reason) => {
+      if (canSend(status())) request(kind, kind === "edit_undo" ? { cell_id: cellId, reason: reason ?? "" } : { cell_id: cellId });
     },
   });
 
