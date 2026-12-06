@@ -49,6 +49,12 @@
   `new_conversation()`; a provider without them is simply not asked, and a reviewer cannot use them. File names are reduced by one rule (the part after the last slash,
   letters, digits, spaces, `.`, `_`, `-`, `(` and `)` only, at most 100 characters, a known lower-case extension) before the browser sends a file and
   again in the panel, which also refuses an eleventh file and any change while the agent works. Both texts of the framing always go in one request, and the provider's echo never overwrites a field that has the focus or holds text not sent yet. A file row also says "reading…" while the provider extracts the text of a PDF (`text_chars` null), "long file, only the first part is readable" (`truncated`) and "no text could be read".
+- **The agent's plan is shown before it acts.** A "Plan first" switch under the composer (offered when the provider reports `plan_first` in
+  `chat_config`, and off for a reviewer) makes the agent answer with a plan that shows as a Plan card: the plan as light Markdown with Go
+  and Change. Go (request kind `plan_go`, provider method `approve_plan(item_id)`) lets the agent carry it out; Change puts the focus in the
+  composer. The buttons wait while the agent works; an approved or replaced plan says so quietly and has no buttons. Panel side: the item
+  role `plan` with `state` (`open`, `approved`, `replaced`), `chat_config(..., plan_first=...)`, the request kind `plan_first` and the
+  optional provider method `set_plan_first(on)`.
 
 ### Changed
 - **The Annotations tab and the PDF hold only the annotations of people.** Annotations of an AI agent are left out of the list, its count and

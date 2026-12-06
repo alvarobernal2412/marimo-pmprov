@@ -508,6 +508,68 @@ class Planning(FakeProvider):
         self.calls.append(("approve_plan", item_id))
 
 
+def test_plan_first_is_in_the_config_only_when_the_provider_gives_it():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    panel.chat_config(["m"], "m", "off", [], "")
+    assert "plan_first" not in panel.widget.chat_config
+    panel.chat_config(["m"], "m", "off", [], "", plan_first=False)
+    assert panel.widget.chat_config["plan_first"] is False
+    panel.chat_config(["m"], "m", "off", [], "", plan_first=True)
+    assert panel.widget.chat_config["plan_first"] is True
+
+
+def test_go_and_the_plan_first_switch_reach_the_provider_once():
+    provider = Planning()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    for request in [
+        {"id": "g1", "kind": "plan_go", "item_id": "p1"}, {"id": "s1", "kind": "plan_first", "on": False},
+        {"id": "s2", "kind": "plan_first", "on": True},
+    ]:
+        panel.widget.chat_request = request
+        panel.widget.chat_request = {"id": "other", "kind": "bogus"}
+        panel.widget.chat_request = request
+    assert provider.calls[1:] == [("approve_plan", "p1"), ("set_plan_first", False), ("set_plan_first", True)]
+
+
+def test_a_plan_item_is_kept_with_its_state_and_replaced_in_place():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=Planning())
+    panel.chat_add(item("p1", "1. load", "plan", state="open", turn=1))
+    panel.chat_add(item("p1", "1. load", "plan", state="approved", turn=1))
+    assert [(i["id"], i["state"]) for i in panel.widget.chat_items] == [("p1", "approved")]
+
+
+def test_malformed_plan_requests_and_providers_without_the_methods_are_harmless():
+    planning = Planning()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=planning)
+    for n, request in enumerate([
+        {"kind": "plan_go"}, {"kind": "plan_go", "item_id": 3}, {"kind": "plan_go", "item_id": ""}, {"kind": "plan_first"},
+        {"kind": "plan_first", "on": "yes"},
+    ]):
+        panel.widget.chat_request = {"id": f"m{n}", **request}
+    assert planning.calls == [("attach",)]
+    plain = FakeProvider()
+    other = ProvenancePanel(source=MockProvenanceSource(), chat=plain)
+    other.widget.chat_request = {"id": "g", "kind": "plan_go", "item_id": "p1"}
+    other.widget.chat_request = {"id": "s", "kind": "plan_first", "on": True}
+    assert plain.calls == [("attach",)] and other.widget.chat_status["status"] == "idle"
+
+
+def test_a_provider_that_fails_on_go_does_not_break_the_panel_and_reviewers_cannot_use_it():
+    class Broken(Planning):
+        def approve_plan(self, item_id):
+            raise RuntimeError("secret detail")
+
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=Broken())
+    panel.widget.chat_request = {"id": "g1", "kind": "plan_go", "item_id": "p1"}
+    assert panel.widget.chat_status["status"] == "error"
+    assert "secret detail" not in panel.widget.chat_status["note"]
+    provider = Planning()
+    reviewer = ProvenancePanel(source=MockProvenanceSource(), chat=provider, mode="reviewer")
+    reviewer.widget.chat_request = {"id": "g1", "kind": "plan_go", "item_id": "p1"}
+    reviewer.widget.chat_request = {"id": "s1", "kind": "plan_first", "on": False}
+    assert provider.calls == [("attach",)]
+
+
 class Confirming(FakeProvider):
     def note_confirmed(self, annotation_id):
         self.calls.append(("note_confirmed", annotation_id))
@@ -597,4 +659,16 @@ def test_the_framing_cannot_change_while_the_agent_works():
     ]):
         panel.widget.chat_request = {"id": f"w{n}", **request}
     assert provider.calls == [("attach",)]
+
+
+def test_go_and_the_plan_first_switch_wait_while_the_agent_works():
+    provider = Planning()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.chat_status("working")
+    panel.widget.chat_request = {"id": "g1", "kind": "plan_go", "item_id": "p1"}
+    panel.widget.chat_request = {"id": "s1", "kind": "plan_first", "on": False}
+    assert provider.calls == [("attach",)]
+    panel.chat_status("idle")
+    panel.widget.chat_request = {"id": "g2", "kind": "plan_go", "item_id": "p1"}
+    assert provider.of("approve_plan") == [("approve_plan", "p1")]
 

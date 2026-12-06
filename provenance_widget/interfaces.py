@@ -172,12 +172,17 @@ class ChatProvider(Protocol):
     ``panel.chat_set_framing({"question", "assumptions", "files": [{"name", "kind", "size", "sha256", "text_chars", "pages"?}]})``,
     which the page shows; a file counts as added once the framing lists it.
 
+    Optionally, for the plan before acting (the same rules): ``set_plan_first(on)`` when the analyst flips the "Plan first" switch (the provider
+    reports the switch in ``chat_config(..., plan_first=...)``; without that argument the switch is not offered), and
+    ``approve_plan(item_id)`` when she presses Go on a ``plan`` item.
+
     The provider reports through these panel methods, which may be called from any thread:
     ``chat_set_items(items)``, ``chat_add(item)`` (a finished item; the same id replaces it), ``chat_live(item_id, text)`` (the
-    message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice)``,
+    message being written), ``chat_status(status, note="")``, ``chat_config(models, model, lock_ui, cells, notice, plan_first=None)``,
     ``chat_set_unlocked(cell_ids)`` and ``chat_set_framing(framing)``.
 
-    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent), and
+    An item is ``{"id", "role", "text", "time"}`` with ``role`` one of ``user``, ``agent``, ``tool``, ``notice``, ``note`` (an annotation of the agent), ``plan`` (the agent's plan, shown as a card: it also has
+    ``state``, ``open`` until the analyst answers it, then ``approved`` or ``replaced``; Go and Change are offered while it is open), and
     optionally ``tool`` (the tool's name), ``allowed`` (False: the call was denied), ``ok`` (False: the call failed), ``detail``,
     ``annotation_id`` (a ``note`` item: the annotation the agent wrote), ``cell_id`` and ``turn``. For a ``tool`` item ``text`` is one
     short human line ("Read cell 14") and ``detail`` the raw call and result, shown only when a step is opened; the tool items of one

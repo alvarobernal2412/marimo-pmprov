@@ -2,7 +2,7 @@
 // read as light Markdown, how the tool steps of a turn fold into one line, and the small decisions about following the bottom, opening
 // and making room. Tested with `npm test`.
 
-export type ChatRole = "user" | "agent" | "tool" | "notice" | "note";
+export type ChatRole = "user" | "agent" | "tool" | "notice" | "note" | "plan";
 export type ChatStatus = "idle" | "starting" | "working" | "stopping" | "error";
 
 export interface ChatItem {
@@ -23,6 +23,8 @@ export interface ChatItem {
   turn?: number;
   // only on the item made from chat_live (the message being written)
   live?: boolean;
+  // a plan item: open until the analyst answers it
+  state?: "open" | "approved" | "replaced";
 }
 
 export interface ChatLive {
@@ -36,6 +38,8 @@ export interface ChatConfig {
   lock_ui?: string;
   cells?: { id: string; label?: string }[];
   notice?: string;
+  // the "Plan first" switch; absent when the provider has no plan phase
+  plan_first?: boolean;
 }
 
 // The items to show: the finished ones, then the message being written (unless that message has already finished).
@@ -55,7 +59,7 @@ export function replaceItem(items: readonly ChatItem[], item: ChatItem): ChatIte
 
 // What an item looks like as data: when it is the same the node already shows it.
 export function itemSignature(item: ChatItem): string {
-  return JSON.stringify([item.role, item.text, item.time, item.tool, item.allowed, item.ok, item.detail, item.annotation_id, item.cell_id, item.turn]);
+  return JSON.stringify([item.role, item.text, item.time, item.tool, item.allowed, item.ok, item.detail, item.annotation_id, item.cell_id, item.turn, item.state]);
 }
 
 // ---- light Markdown, as a small tree. The drawer builds elements from it with createElement and textContent, so markup in a message

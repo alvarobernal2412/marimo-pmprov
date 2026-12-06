@@ -6,6 +6,7 @@
 import { autoGrow, button, div, icon, ICONS, iconButton, renderMarkdown } from "./chat-dom";
 import { chatRequests, sendChatRequest } from "./chat-requests";
 import { contextChipLabel, isFramingEmpty, readFraming } from "./chat-framing";
+import { fillPlan, PLAN_STYLES } from "./chat-plan";
 import { createFramingForm, FRAMING_STYLES, type FramingForm } from "./chat-framing-view";
 import { startCellEdits, type CellEdit, type CellEditMarks } from "./cell-edits";
 import { startCellLocks, type CellLocks } from "./cell-locks";
@@ -213,7 +214,7 @@ function createDrawer(mount: Mount): Drawer {
   Object.assign(host.style, { position: "fixed", top: "0", right: "0", bottom: "0", zIndex: Z_INDEX, pointerEvents: "none" });
   const shadow = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = STYLES + FRAMING_STYLES;
+  style.textContent = STYLES + FRAMING_STYLES + PLAN_STYLES;
   shadow.appendChild(style);
   const wrap = div("wrap");
   shadow.appendChild(wrap);
@@ -350,6 +351,13 @@ function createDrawer(mount: Mount): Drawer {
   checklist.setAttribute("aria-label", "Cells the agent may edit");
   lockPop.append(lockText, lockRow, checklist);
   lockWrap.append(lockChip, lockPop);
+  const planChip = document.createElement("button");
+  planChip.type = "button";
+  planChip.className = "chip";
+  planChip.setAttribute("role", "switch");
+  planChip.addEventListener("click", () => {
+    if (canSend(status())) request("plan_first", { on: config().plan_first !== true });
+  });
   const contextWrap = div("chip-wrap");
   const contextChip = document.createElement("button");
   contextChip.type = "button";
@@ -362,7 +370,7 @@ function createDrawer(mount: Mount): Drawer {
   const popForm = makeFramingForm();
   contextPop.appendChild(popForm.node);
   contextWrap.append(contextChip, contextPop);
-  chips.append(modelWrap, lockWrap, contextWrap);
+  chips.append(planChip, modelWrap, lockWrap, contextWrap);
   dock.append(composer, chips);
   panel.append(head, main, banner, dock);
 
@@ -547,6 +555,7 @@ function createDrawer(mount: Mount): Drawer {
   function refill(node: HTMLElement, fill: () => void, focusKey?: string): void {
     const active = shadow.activeElement as HTMLElement | null;
     const had = active && node.contains(active) ? active.dataset.focus ?? "" : "";
+    const hadFocus = active !== null && node.contains(active);
     fill();
     for (const k of [had, focusKey ?? ""]) {
       const target = k ? node.querySelector<HTMLElement>(`[data-focus="${k}"]`) : null;
@@ -555,6 +564,7 @@ function createDrawer(mount: Mount): Drawer {
         return;
       }
     }
+    if (hadFocus && !(shadow.activeElement && node.contains(shadow.activeElement))) input.focus(); // the control is gone (Go, Confirm): the composer is next
   }
 
   function fillGroup(node: HTMLElement, group: StepGroup, live: boolean): void {
@@ -651,6 +661,15 @@ function createDrawer(mount: Mount): Drawer {
       node.textContent = item.text;
     } else if (item.role === "note") {
       fillNote(node, item);
+    } else if (item.role === "plan") {
+      fillPlan(node, item, {
+        busy: !canSend(status()),
+        reviewer: isReviewer(),
+        onGo: () => {
+          if (canSend(status())) request("plan_go", { item_id: item.id });
+        },
+        onChange: () => input.focus(),
+      });
     } else {
       renderMarkdown(node, item.text);
       if (item.role === "agent" && item.detail === "interrupted") {
@@ -771,7 +790,7 @@ function createDrawer(mount: Mount): Drawer {
         return { key: entry.id, sig, fill: (node) => fillGroup(node, entry, live) };
       }
       const item = entry.item;
-      const sig = JSON.stringify([itemSignature(item), model.get("mode") === "reviewer"]);
+      const sig = JSON.stringify([itemSignature(item), isReviewer(), item.role === "plan" ? canSend(status()) : null]);
       return { key: item.id, sig, fill: (node) => fillItem(node, item) };
     });
     if (pending === "dots") wanted.push({ key: "__pending__", sig: "dots", fill: fillDots });
@@ -810,6 +829,7 @@ function createDrawer(mount: Mount): Drawer {
     const cfg = config();
     emptyNote.textContent = cfg.notice ?? "";
     emptyNote.hidden = !cfg.notice;
+    renderPlanChip();
     const models = cfg.models ?? [];
     modelWrap.hidden = models.length === 0;
     const current = cfg.model ?? models[0] ?? "";
@@ -835,12 +855,24 @@ function createDrawer(mount: Mount): Drawer {
     syncLocks();
   }
 
+  // "Plan first": the agent answers with a plan and waits for Go. Offered only when the provider says whether it is on.
+  function renderPlanChip(): void {
+    const on = config().plan_first;
+    planChip.hidden = typeof on !== "boolean" || isReviewer();
+    planChip.setAttribute("aria-checked", String(on === true));
+    planChip.setAttribute("aria-label", "Plan first"); // role=switch and aria-checked say the state
+    planChip.title = on === true ? "The agent shows a plan and waits for Go before it changes anything" : "The agent acts on your message at once";
+    planChip.disabled = !canSend(status());
+    planChip.replaceChildren(...(on === true ? [icon(ICONS.check, 12)] : []), document.createTextNode("Plan first"));
+  }
+
   function renderStatus(): void {
     const current = status();
     const busy = !canSend(current);
     banner.hidden = current !== "error";
     if (current === "error") banner.textContent = statusLabel(current, statusNote());
     modelChip.disabled = busy;
+    renderPlanChip();
     if (busy && popover === "model") {
       popover = null;
       showPopover();

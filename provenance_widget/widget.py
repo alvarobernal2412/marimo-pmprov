@@ -463,13 +463,17 @@ class ProvenancePanel:
             self.widget.chat_status = {"status": status, "note": note}
             self._chat_push("chat_status")
 
-    def chat_config(self, models: list[str], model: str, lock_ui: str, cells: list[dict], notice: str) -> None:
+    def chat_config(
+        self, models: list[str], model: str, lock_ui: str, cells: list[dict], notice: str, plan_first: bool | None = None
+    ) -> None:
         """What the drawer's header offers: the models, the one in use, how locks are shown ("cells", "all_locked" or "off"),
-        the cells ([{"id", "label"}]) and the line the empty conversation shows."""
+        the cells ([{"id", "label"}]) and the line the empty conversation shows. `plan_first` says whether the agent shows a plan and
+        waits for the analyst's Go; the "Plan first" switch is offered only when it is given (a provider with no plan phase leaves it out)."""
         with self._chat_lock:
-            self.widget.chat_config = {
-                "models": list(models), "model": model, "lock_ui": lock_ui, "cells": [dict(c) for c in cells], "notice": notice,
-            }
+            config = {"models": list(models), "model": model, "lock_ui": lock_ui, "cells": [dict(c) for c in cells], "notice": notice}
+            if plan_first is not None:
+                config["plan_first"] = bool(plan_first)
+            self.widget.chat_config = config
             self._chat_push("chat_config")
 
     def chat_set_unlocked(self, cell_ids: list[str]) -> None:
@@ -531,6 +535,8 @@ class ProvenancePanel:
             method = getattr(chat, "keep_edit" if kind == "edit_keep" else "undo_edit", None)
             if self._mode != "reviewer" and isinstance(cell_id, str) and cell_id and callable(method):
                 method(cell_id)
+        elif kind in ("plan_go", "plan_first"):
+            self._handle_plan_request(kind, request)
         elif kind in ("framing", "context_add", "context_remove", "new_conversation"):
             self._handle_framing_request(kind, request)
         elif kind in ("note_edit", "note_delete") and isinstance(annotation_id, str) and annotation_id:
@@ -540,6 +546,21 @@ class ProvenancePanel:
                 self._chat_note_edit(annotation_id, text)
             elif kind == "note_delete":
                 self._chat_note_delete(annotation_id)
+
+    def _handle_plan_request(self, kind: str, request: dict) -> None:
+        """The analyst's answer to the agent's plan (Go), or the "Plan first" switch. Optional on the provider; not for the reviewer.
+        The plan is named by `item_id` (a request's own `id` is its request id)."""
+        if self._mode == "reviewer" or self.widget.chat_status.get("status") in _CHAT_BUSY:
+            return
+        method = getattr(self._chat, "approve_plan" if kind == "plan_go" else "set_plan_first", None)
+        if not callable(method):
+            return
+        if kind == "plan_go":
+            item_id = request.get("item_id")
+            if isinstance(item_id, str) and item_id:
+                method(item_id)
+        elif isinstance(request.get("on"), bool):
+            method(request["on"])
 
     def _handle_framing_request(self, kind: str, request: dict) -> None:
         """The analyst's framing of the conversation. Each call is optional on the provider (an older one is simply not asked), and
