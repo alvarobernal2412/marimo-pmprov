@@ -55,6 +55,12 @@ export interface AnnotationRow {
 // whose stateId isn't a tree node (e.g. "python"), which have no node to hold them.
 // Agents' annotations stay on their nodes (for the inspector); they are rows once the analyst has confirmed them.
 export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): AnnotationRow[] {
+  return collectAllAnnotations(model, tree).filter((row) => isListedNote(row.annotation));
+}
+
+// The same merge, with every annotation as a row (the agents' too, confirmed or not), oldest first: what the Human / AI switch of
+// the Annotations tab chooses from.
+export function collectAllAnnotations(model: AnyModel, tree: ProvenanceTreeJson): AnnotationRow[] {
   const removed = new Set((model.get("removed_annotations") as string[]) ?? []);
   const edited = (model.get("edited_annotations") as Record<string, AnnotationJson>) ?? {};
   const commits = (model.get("commits") as AnnotationRow[]) ?? [];
@@ -87,9 +93,14 @@ export function collectAnnotations(model: AnyModel, tree: ProvenanceTreeJson): A
 
   for (const node of Object.values(tree.nodes)) node.annotations = perNode.get(node.stateId) ?? [];
 
-  return rows
-    .filter((row) => isListedNote(row.annotation))
-    .sort((a, b) => timeOf(a.annotation.timestamp) - timeOf(b.annotation.timestamp));
+  return rows.sort((a, b) => timeOf(a.annotation.timestamp) - timeOf(b.annotation.timestamp));
+}
+
+export type AuthorView = "human" | "ai";
+
+// The rows of one side of the Human / AI switch: the analysts' own annotations, or the agents' (suggestions and confirmed ones).
+export function rowsOfView(rows: readonly AnnotationRow[], view: AuthorView): AnnotationRow[] {
+  return rows.filter((row) => isAgentNote(row.annotation) === (view === "ai"));
 }
 
 function timeOf(timestamp: string): number {

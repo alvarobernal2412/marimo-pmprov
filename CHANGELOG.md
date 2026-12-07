@@ -79,6 +79,10 @@
 - **The Annotations tab and the PDF hold only the annotations of people and the agent annotations they confirmed.** Annotations of an AI agent are left out of the list, its count and
   order, the Export PDF button and the report, and out of the annotation counts of the cards and the replay bar, until the analyst confirms them. They stay on their steps and
   can be read in the inspector.
+- **A Human / AI switch in the Annotations tab.** Once an agent has written an annotation, the header of the list is a switch with
+  two counts: Human (the annotations of people) and AI (the agent's: suggestions, with Confirm, and the confirmed ones). A panel with
+  no agent annotation keeps the plain "Annotations" title. The PDF and the counts of the cards are unchanged: people's annotations and
+  the confirmed ones. `collectAllAnnotations` and `rowsOfView` in `annotations.ts`; the tab switcher is restyled as one track.
 
 ## 0.18.0
 

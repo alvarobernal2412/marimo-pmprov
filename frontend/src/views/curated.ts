@@ -1,7 +1,8 @@
 import type { AnnotationJson, ArtifactRefJson, ProvenanceTreeJson } from "../types";
 import { GRANULARITY_LABEL } from "../components/artifact-badge";
 import { annotationCard, openOnly } from "../components/annotation-card";
-import { collectAnnotations } from "../annotations";
+import { collectAllAnnotations, isListedNote, rowsOfView, type AuthorView } from "../annotations";
+import { segmentedControl } from "../components/segmented-control";
 import { cursorStateId, latestStateId, moveCursor, pathTo } from "../replay";
 import { icon } from "../components/icons";
 import { requestPdfExport } from "../export";
@@ -232,7 +233,15 @@ export function renderCurated(container: HTMLElement, model: AnyModel, pickButto
   container.innerHTML = "";
   const tree = model.get("tree") as ProvenanceTreeJson;
   const mode = model.get("mode") as string;
-  const rows = collectAnnotations(model, tree);
+  // Two lists behind one switch: the analysts' own annotations, and the agents' (suggestions and the ones confirmed). The switch
+  // shows only when an agent has written one; the report holds what is listed: the analysts' own and the confirmed ones.
+  const all = collectAllAnnotations(model, tree);
+  const human = rowsOfView(all, "human");
+  const ai = rowsOfView(all, "ai");
+  const listedCount = all.filter((row) => isListedNote(row.annotation)).length;
+  const nav = model as unknown as TreeNavState;
+  const view: AuthorView = ai.length > 0 && nav._pwAuthorView === "ai" ? "ai" : "human";
+  const rows = view === "ai" ? ai : human;
 
   if (mode === "reviewer") renderReplayBar(container, model);
 
@@ -249,21 +258,39 @@ export function renderCurated(container: HTMLElement, model: AnyModel, pickButto
 
   const header = document.createElement("div");
   header.className = "pw-list-header";
-  const title = document.createElement("span");
-  title.className = "pw-list-title";
-  title.textContent = "Annotations";
-  header.appendChild(title);
-  const count = document.createElement("span");
-  count.className = "pw-list-count";
-  count.textContent = String(rows.length);
-  header.appendChild(count);
+  if (ai.length > 0) {
+    header.style.alignItems = "center";
+    header.appendChild(
+      segmentedControl(
+        [
+          { value: "human", label: "Human", count: human.length, title: "Annotations written by people" },
+          { value: "ai", label: "AI", count: ai.length, title: "Annotations written by the agent: suggestions and the ones you confirmed" },
+        ],
+        view,
+        (value) => {
+          nav._pwAuthorView = value as AuthorView;
+          renderCurated(container, model, pickButton);
+        },
+        "Annotations by author",
+      ),
+    );
+  } else {
+    const title = document.createElement("span");
+    title.className = "pw-list-title";
+    title.textContent = "Annotations";
+    header.appendChild(title);
+    const count = document.createElement("span");
+    count.className = "pw-list-count";
+    count.textContent = String(rows.length);
+    header.appendChild(count);
+  }
   const order = document.createElement("span");
   order.className = "pw-list-order";
   order.textContent = "oldest first";
   order.title = "Annotations are listed in the order they were written";
   if (mode !== "analyst") header.appendChild(order); // the analyst header has the export button instead
   if (mode === "analyst") {
-    const exportButton = renderExportButton(model, rows.length);
+    const exportButton = renderExportButton(model, listedCount);
     exportButton.style.marginLeft = "auto";
     header.appendChild(exportButton);
   }
@@ -294,7 +321,7 @@ export function renderCurated(container: HTMLElement, model: AnyModel, pickButto
     const empty = document.createElement("div");
     empty.className = "pw-node-no-annotations";
     const hint = (model.get("empty_hint") as string | undefined) || "";
-    empty.textContent = mode === "analyst" ? hint || "None yet. Add the first one above." : "No annotations in this analysis.";
+    empty.textContent = mode === "analyst" ? hint || "None yet. Add the first one above." : ai.length > 0 ? "No annotations by people in this analysis." : "No annotations in this analysis.";
     rail.appendChild(empty);
   }
   rows.forEach((row) =>

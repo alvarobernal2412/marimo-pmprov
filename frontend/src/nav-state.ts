@@ -13,6 +13,8 @@ export interface TreeNavState {
   _pwDraft?: { note: string; tags: string };
   // an annotation is waiting to be added until the notebook has recorded a dragged figure (see watched-figure.ts)
   _pwAdding?: boolean;
+  // which side of the Human / AI switch the Annotations tab shows (the analysts' own by default)
+  _pwAuthorView?: "human" | "ai";
   // PDF export: the pending request id, or the last error
   _pwExport?: { pending?: string; error?: string };
 }
