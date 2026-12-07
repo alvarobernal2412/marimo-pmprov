@@ -83,6 +83,8 @@
   two counts: Human (the annotations of people) and AI (the agent's: suggestions, with Confirm, and the confirmed ones). A panel with
   no agent annotation keeps the plain "Annotations" title. The PDF and the counts of the cards are unchanged: people's annotations and
   the confirmed ones. `collectAllAnnotations` and `rowsOfView` in `annotations.ts`; the tab switcher is restyled as one track.
+- **The chat drawer can be made wider.** Drag its left edge (320 px to 70% of the window); the page keeps making room for it, the
+  width is remembered in the browser (`pmprov-chat-width`) and a double-click goes back to 380 px.
 
 ## 0.18.0
 

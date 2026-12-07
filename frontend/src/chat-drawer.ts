@@ -14,7 +14,7 @@ import { startCellLocks, type CellLocks } from "./cell-locks";
 import { baseSet, cellPhrase, clean, isUnlocked, knownCells, lockAll, settlePending, toggleCell, unlockAll, type PendingLocks } from "./lock-set";
 import {
   ALL_LOCKED_EXPLANATION, canSend, followBottom, foldItems, foldSummary, itemSignature, lockSummary, mergeLive, modelLabel, newRequestId,
-  pendingIndicator, pickRoomTarget, shouldStartOpen, statusLabel, stepMark, storageKey,
+  CHAT_WIDTH_DEFAULT, clampChatWidth, pendingIndicator, pickRoomTarget, shouldStartOpen, statusLabel, stepMark, storageKey,
   type ChatConfig, type ChatItem, type ChatLive, type Entry, type StepGroup,
 } from "./chat-items";
 
@@ -26,7 +26,7 @@ interface ChatModel {
   off?(event: string, callback: () => void): void;
 }
 
-const WIDTH_PX = 380;
+const WIDTH_KEY = "pmprov-chat-width";
 const HOST_ID = "pmprov-chat-host";
 // below marimo's toasts (z-index 100)
 const Z_INDEX = "40";
@@ -45,8 +45,10 @@ button, textarea { font: inherit; color: inherit; }
 button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .input:focus-visible { outline: none; }
 svg { display: block; flex: 0 0 auto; }
-.drawer { pointer-events: auto; position: relative; width: ${WIDTH_PX}px; max-width: 100vw; height: 100%; box-sizing: border-box; display: flex;
+.drawer { pointer-events: auto; position: relative; width: ${CHAT_WIDTH_DEFAULT}px; max-width: 100vw; height: 100%; box-sizing: border-box; display: flex;
   flex-direction: column; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -8px 0 24px var(--shadow); }
+.resizer { position: absolute; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; touch-action: none; z-index: 2; }
+.resizer:hover, .resizer.on { background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 6px, transparent 6px); }
 .handle { pointer-events: auto; position: absolute; right: 0; top: 40%; display: flex; align-items: center; justify-content: center; width: 36px;
   height: 44px; cursor: pointer; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-right: none;
   border-radius: 12px 0 0 12px; box-shadow: -4px 0 12px var(--shadow); }
@@ -230,6 +232,50 @@ function createDrawer(mount: Mount): Drawer {
   const panel = div("drawer", "section");
   panel.setAttribute("aria-label", "Chat");
   wrap.append(handle, panel);
+
+  // ---- the width: dragged at the left edge, remembered in the browser, double-click goes back to the default ----
+  let width = clampChatWidth(Number(readStored(WIDTH_KEY)) || CHAT_WIDTH_DEFAULT, window.innerWidth);
+  panel.style.width = `${width}px`;
+  const resizer = div("resizer");
+  resizer.setAttribute("role", "separator");
+  resizer.setAttribute("aria-orientation", "vertical");
+  resizer.setAttribute("aria-label", "Resize the chat");
+  resizer.title = "Drag to resize the chat; double-click to reset";
+  const setWidth = (wanted: number, remember: boolean): void => {
+    width = clampChatWidth(wanted, window.innerWidth);
+    panel.style.width = `${width}px`;
+    applyRoom();
+    if (!remember) return;
+    try {
+      if (width === CHAT_WIDTH_DEFAULT) localStorage.removeItem(WIDTH_KEY);
+      else localStorage.setItem(WIDTH_KEY, String(width));
+    } catch {
+      // a browser that does not allow storage just forgets the width
+    }
+  };
+  let resizing: number | null = null;
+  resizer.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    resizing = event.pointerId;
+    resizer.setPointerCapture(event.pointerId);
+    resizer.classList.add("on");
+    document.body.style.userSelect = "none";
+    event.preventDefault();
+  });
+  resizer.addEventListener("pointermove", (event) => {
+    if (resizing === event.pointerId) setWidth(window.innerWidth - event.clientX, false);
+  });
+  const stopResizing = (event: PointerEvent): void => {
+    if (resizing !== event.pointerId) return;
+    resizing = null;
+    resizer.classList.remove("on");
+    document.body.style.userSelect = "";
+    setWidth(width, true);
+  };
+  resizer.addEventListener("pointerup", stopResizing);
+  resizer.addEventListener("pointercancel", stopResizing);
+  resizer.addEventListener("dblclick", () => setWidth(CHAT_WIDTH_DEFAULT, true));
+  panel.appendChild(resizer);
 
   const status = (): string => ((model.get("chat_status") as { status?: string } | undefined)?.status ?? "idle");
   const statusNote = (): string => ((model.get("chat_status") as { note?: string } | undefined)?.note ?? "");
@@ -923,7 +969,7 @@ function createDrawer(mount: Mount): Drawer {
       props: names.map((name) => ({ name, value: el.style.getPropertyValue(name), priority: el.style.getPropertyPriority(name) })),
     });
     if (positioned) el.style.position = "relative";
-    el.style.width = `calc(100% - ${WIDTH_PX}px)`;
+    el.style.width = `calc(100% - ${width}px)`;
   }
   // The page is narrowed so nothing is covered. #root first (app mode has only that; edit mode keeps marimo's own buttons beside the
   // cells); when that did not move the cells of edit mode (#app), #app is narrowed instead. Narrow windows, or a page with neither:
@@ -940,7 +986,7 @@ function createDrawer(mount: Mount): Drawer {
       narrow(root, true);
       if (app) {
         requestAnimationFrame(() => {
-          if (run !== roomRun || app.getBoundingClientRect().right <= window.innerWidth - WIDTH_PX + 2) return;
+          if (run !== roomRun || app.getBoundingClientRect().right <= window.innerWidth - width + 2) return;
           restoreRoom();
           if (pickRoomTarget(window.innerWidth, true, true, true) === "app") narrow(app, false);
         });

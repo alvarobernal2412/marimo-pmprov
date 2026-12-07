@@ -15,7 +15,7 @@ async function load(entry) {
 }
 const {
   mergeLive, replaceItem, parseMarkdown, parseInlines, foldItems, foldSummary, stepMark, pendingIndicator, followBottom, newRequestId,
-  shouldStartOpen, storageKey, pickRoomTarget, itemSignature, lockSummary, canSend, statusLabel, modelLabel,
+  shouldStartOpen, storageKey, pickRoomTarget, clampChatWidth, itemSignature, lockSummary, canSend, statusLabel, modelLabel,
 } = await load("chat-items.ts");
 
 const item = (id, text = "hi", role = "agent") => ({ id, role, text, time: "10:00" });
@@ -222,4 +222,14 @@ test("items without a turn (old conversations) fold by adjacency, and a turn cha
 test("a heading keeps a trailing # that belongs to the text", () => {
   assert.deepEqual(parseMarkdown("# C#")[0].inlines, [{ kind: "text", text: "C#" }]);
   assert.deepEqual(parseMarkdown("## Findings ##")[0].inlines, [{ kind: "text", text: "Findings" }]);
+});
+
+test("the chat width stays between what the composer needs and 70% of the window", () => {
+  assert.equal(clampChatWidth(500, 1600), 500);
+  assert.equal(clampChatWidth(100, 1600), 320);
+  assert.equal(clampChatWidth(5000, 1600), 1120);
+  assert.equal(clampChatWidth(500.6, 1600), 501);
+  assert.equal(clampChatWidth(900, 400), 320); // a narrow window: the minimum wins
+  assert.equal(clampChatWidth(NaN, 1600), 380);
+  assert.equal(clampChatWidth(0, 1600), 380);
 });

@@ -293,6 +293,14 @@ export function pickRoomTarget(viewportWidth: number, hasRoot: boolean, hasApp: 
   return hasApp ? "app" : "overlay";
 }
 
+// The width of the drawer: the analyst drags its left edge. Never narrower than the composer needs, never more than 70% of the window.
+export const CHAT_WIDTH_DEFAULT = 380;
+export const CHAT_WIDTH_MIN = 320;
+export function clampChatWidth(wanted: number, viewportWidth: number): number {
+  if (!Number.isFinite(wanted) || wanted <= 0) return CHAT_WIDTH_DEFAULT;
+  return Math.round(Math.min(Math.max(wanted, CHAT_WIDTH_MIN), Math.max(CHAT_WIDTH_MIN, viewportWidth * 0.7)));
+}
+
 export const ALL_LOCKED_EXPLANATION = "All cells are locked in app mode, so the agent cannot change any of them.";
 
 // The lock chip under the composer
