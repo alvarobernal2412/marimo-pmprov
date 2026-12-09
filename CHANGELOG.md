@@ -39,16 +39,20 @@
   annotation's tags as they are when the dict has no `tags` key; with the key, as before, the tags are replaced.
 - `PmprovAdapter.invalidate_annotations()` drops what the adapter has read of the annotations, so an annotation written straight through the
   tracker (by an agent, say) shows up on the next read.
-- **The analyst can frame a conversation.** The empty chat shows a "Before you start" card with a Question field, an Assumptions field and
-  Attach files (also by dropping files on the card); once a message is sent it folds into a Context chip under the composer that opens the
-  same form. Files are `.txt`, `.md`, `.markdown` or `.pdf`, at most 10 files of 10 MB each (checked in the browser and again in the panel);
+- **The analyst can frame a conversation.** The empty chat shows an "Ask the agent for help" card: the chat composer itself (the same textarea
+  and send button, so the first question is typed there), then an optional Context field (what the agent should know: goal, assumptions,
+  background) and Attach files (also by dropping files on the card). Once the first message is sent the composer slides back to the bottom of
+  the drawer (a transform-only animation of about 240 ms, none with reduced motion) and the card fades away; the Context chip under the
+  composer then opens the Context field and the files in a popover. The message list starts with a read-only "Context" block (the text
+  with its line breaks, clamped to a few lines with Show more / Show less, and the names of the attached files) that always shows the
+  current framing, also for a reopened conversation and in reviewer mode, and is absent when the framing is empty. Files are `.txt`, `.md`, `.markdown` or `.pdf`, at most 10 files of 10 MB each (checked in the browser and again in the panel);
   each shows as "adding…" until the provider's framing lists it, and has a Remove button. The header has a New conversation button with a
   one-step confirmation, refused while the agent works. Panel side: the `chat_framing` trait, `panel.chat_set_framing(framing)`, the
   request kinds `framing`, `context_add` (base64 in the browser, bytes for the provider), `context_remove` and `new_conversation`, and the
-  optional provider methods `set_framing(question, assumptions)`, `add_context_file(name, data)`, `remove_context_file(name)` and
+  optional provider methods `set_framing(context)`, `add_context_file(name, data)`, `remove_context_file(name)` and
   `new_conversation()`; a provider without them is simply not asked, and a reviewer cannot use them. File names are reduced by one rule (the part after the last slash,
   letters, digits, spaces, `.`, `_`, `-`, `(` and `)` only, at most 100 characters, a known lower-case extension) before the browser sends a file and
-  again in the panel, which also refuses an eleventh file and any change while the agent works. Both texts of the framing always go in one request, and the provider's echo never overwrites a field that has the focus or holds text not sent yet. A file row also says "reading…" while the provider extracts the text of a PDF (`text_chars` null), "long file, only the first part is readable" (`truncated`) and "no text could be read".
+  again in the panel, which also refuses an eleventh file and any change while the agent works. The framing is `{"context", "files"}` (an older one with a question and assumptions reads as both texts joined by a blank line), and the provider's echo never overwrites the Context field while it has the focus or holds text not sent yet. A file row also says "reading…" while the provider extracts the text of a PDF (`text_chars` null), "long file, only the first part is readable" (`truncated`) and "no text could be read".
 - **The agent's plan is shown before it acts.** A "Plan first" switch under the composer (offered when the provider reports `plan_first` in
   `chat_config`, and off for a reviewer) makes the agent answer with a plan that shows as a Plan card: the plan as light Markdown with Go
   and Change. Go (request kind `plan_go`, provider method `approve_plan(item_id)`) lets the agent carry it out; Change puts the focus in the

@@ -253,12 +253,14 @@ the PDF (see below).
 Five parts of the drawer keep the analyst in charge of an analysis an agent helps with. Each is optional for the provider: one that does not
 implement the method is simply not asked, and the matching control does nothing it cannot back.
 
-- **Framing.** The empty chat shows a "Before you start" card: a Question, the Assumptions, and Attach files (or drop files on the card).
+- **Framing.** The empty chat shows an "Ask the agent for help" card: the composer, then an optional Context (what the agent should know: goal,
+  assumptions, background) and Attach files (or drop files on the card).
   Files are `.txt`, `.md`, `.markdown` or `.pdf`, at most 10 files of 10 MB each (checked in the browser and again in the panel), and a
   file's name is reduced to letters, digits, spaces, `.`, `_`, `-`, `(` and `)` (at most 100 characters) before it is sent. After the first
-  message the card folds into a Context chip under the composer. The header's New conversation button starts a fresh one after a one-step
-  confirmation (not while the agent works). Provider methods: `set_framing(question, assumptions)`, `add_context_file(name, data)`,
-  `remove_context_file(name)` and `new_conversation()`; the provider answers with `panel.chat_set_framing({"question", "assumptions", "files"})`
+  message the composer moves back to the bottom of the drawer, the card becomes a Context chip under it, and the list starts with a
+  read-only "Context" block that shows the context text and the file names (also for a reviewer). The header's New conversation button starts a fresh one after a one-step
+  confirmation (not while the agent works). Provider methods: `set_framing(context)`, `add_context_file(name, data)`,
+  `remove_context_file(name)` and `new_conversation()`; the provider answers with `panel.chat_set_framing({"context", "files"})`
   and a file shows as "adding..." until that framing lists it. Uploaded files stay where the provider keeps them and may be sent to the
   model provider when the agent reads them.
 - **Plan first.** A "Plan first" switch under the composer (shown when the provider reports `plan_first` through
