@@ -8,7 +8,7 @@ from provenance_widget.interfaces import EmptyProvenanceSource
 from provenance_widget.mock_source import MockProvenanceSource
 from provenance_widget.widget import ProvenancePanel
 
-CHAT_TRAITS = ("chat_items", "chat_live", "chat_status", "chat_config", "chat_request", "unlocked_cells", "cell_edits", "chat_framing")
+CHAT_TRAITS = ("chat_items", "chat_live", "chat_status", "chat_config", "chat_request", "unlocked_cells", "cell_edits", "table_edits", "chat_framing")
 
 
 class FakeProvider:
@@ -336,6 +336,52 @@ def test_cell_edits_are_stored_as_a_copy():
     assert panel.widget.cell_edits == [{"cell_id": "c1", "kind": "edited", "before": "a = 1", "after": "a = 2"}]
     panel.chat_set_cell_edits([])
     assert panel.widget.cell_edits == []
+
+
+def test_table_edits_are_cleaned_and_stored_as_a_copy():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    assert panel.widget.table_edits == []
+    edits = [
+        {"id": "table:chart-1", "kind": "chart", "label": "Chart added: Cases per loan goal · Case Log table"},
+        {"id": "", "kind": "view", "label": "no id"},
+        {"id": 7, "label": "bad id"},
+        "text",
+        {"id": "table:chart-1", "kind": "chart", "label": "duplicate"},
+        {"id": "table:view-2", "kind": None, "label": "x" * 500},
+        {"id": "table:view-3"},
+    ]
+    panel.chat_set_table_edits(edits)
+    edits[0]["label"] = "changed later"
+    stored = panel.widget.table_edits
+    assert [e["id"] for e in stored] == ["table:chart-1", "table:view-2", "table:view-3"]
+    assert stored[0]["label"].startswith("Chart added")
+    assert stored[1] == {"id": "table:view-2", "kind": "", "label": "x" * 200}
+    assert stored[2] == {"id": "table:view-3", "kind": "", "label": ""}
+    panel.chat_set_table_edits([{"id": f"table:{i}", "kind": "view", "label": "l"} for i in range(80)])
+    assert len(panel.widget.table_edits) == 50
+    panel.chat_set_table_edits("nonsense")
+    assert panel.widget.table_edits == []
+
+
+def test_keep_and_undo_of_a_table_edit_reach_the_provider_with_the_table_id():
+    class Editing(FakeProvider):
+        def keep_edit(self, cell_id):
+            self.calls.append(("keep_edit", cell_id))
+
+        def undo_edit(self, cell_id, reason=""):
+            self.calls.append(("undo_edit", cell_id, reason))
+
+    provider = Editing()
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
+    panel.widget.chat_request = {"id": "k1", "kind": "edit_keep", "cell_id": "table:chart-1"}
+    panel.widget.chat_request = {"id": "u1", "kind": "edit_undo", "cell_id": "table:view-2", "reason": "  too narrow "}
+    panel.widget.chat_request = {"id": "u1", "kind": "edit_undo", "cell_id": "table:view-2", "reason": "again"}  # same id: once
+    assert provider.of("keep_edit") == [("keep_edit", "table:chart-1")]
+    assert provider.of("undo_edit") == [("undo_edit", "table:view-2", "too narrow")]
+    reviewer_provider = Editing()
+    reviewer = ProvenancePanel(source=MockProvenanceSource(), chat=reviewer_provider, mode="reviewer")
+    reviewer.widget.chat_request = {"id": "k1", "kind": "edit_keep", "cell_id": "table:chart-1"}
+    assert reviewer_provider.of("keep_edit") == []
 
 
 def test_keep_and_undo_requests_reach_the_provider_once():

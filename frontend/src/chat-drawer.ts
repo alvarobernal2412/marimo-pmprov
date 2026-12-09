@@ -10,7 +10,8 @@ import { cancelFlip, composerPlace, flipDelta, LEAVE_MS, playFlip, type Composer
 import { fillPlan, PLAN_STYLES } from "./chat-plan";
 import { askMessage, fillSummary, SUMMARY_STYLES } from "./chat-summary";
 import { createFramingForm, FRAMING_STYLES, type FramingForm } from "./chat-framing-view";
-import { startCellEdits, type CellEdit, type CellEditMarks } from "./cell-edits";
+import { decisionRequest, MAX_LABEL_CHARS, pruneState, readTableEdits, stripSignature, type TableEdit, type TableEditState } from "./table-edits";
+import { REASON_MAX_CHARS, startCellEdits, type CellEdit, type CellEditMarks } from "./cell-edits";
 import { startCellLocks, type CellLocks } from "./cell-locks";
 import { baseSet, cellPhrase, clean, isUnlocked, knownCells, lockAll, settlePending, toggleCell, unlockAll, type PendingLocks } from "./lock-set";
 import {
@@ -138,6 +139,15 @@ pre { margin: 0; padding: 4px 12px 12px; overflow-x: auto; font: 13px/1.5 ui-mon
 .edit { display: block; width: 100%; box-sizing: border-box; resize: none; overflow: hidden; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .banner { margin: 0 16px 8px; padding: 8px 12px; border-radius: 8px; background: var(--surface); color: var(--danger); font-size: 13px; }
+.table-edits { flex: 0 0 auto; box-sizing: border-box; max-height: 100px; overflow-y: auto; margin: 0 16px; padding: 4px 0; display: flex; flex-direction: column; gap: 2px; }
+.te-row { flex: 0 0 auto; padding: 2px 4px 2px 8px; border-radius: 8px; background: var(--surface); font-size: 12px; }
+.te-row .text-btn { padding: 2px 8px; font-size: 12px; background: var(--bg); }
+.te-row .text-btn.primary { background: var(--accent); }
+.te-main { display: flex; align-items: center; gap: 8px; }
+.te-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.te-ask { display: flex; align-items: center; gap: 8px; margin: 2px 4px 2px 0; }
+.te-ask input { flex: 1 1 auto; min-width: 0; font: inherit; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.te-ask input:focus-visible, .te-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dock { flex: 0 0 auto; padding: 8px 16px 12px; }
 .composer { position: relative; background: var(--bg); border: 1px solid var(--line); border-radius: 16px; }
 .composer:focus-within { border-color: var(--accent); }
@@ -181,6 +191,7 @@ interface Drawer {
   status(): void;
   config(): void;
   edits(): void;
+  tableEdits(): void;
   framing(): void;
   destroy(): void;
 }
@@ -375,6 +386,10 @@ function createDrawer(mount: Mount): Drawer {
   // ---- the composer, with the model and lock chips under it ----
   const banner = div("banner");
   banner.setAttribute("role", "alert");
+  // the agent's pending table changes, directly above the composer (see renderTableEdits)
+  const tableStrip = div("table-edits", "section");
+  tableStrip.setAttribute("aria-label", "The agent's changes to tables");
+  tableStrip.hidden = true;
   const dock = div("dock");
   const composer = div("composer");
   const input = document.createElement("textarea");
@@ -438,7 +453,7 @@ function createDrawer(mount: Mount): Drawer {
   contextWrap.append(contextChip, contextPop);
   chips.append(planChip, modelWrap, lockWrap, contextWrap);
   dock.append(composer, chips); // the composer waits in the card while the conversation is empty (placeComposer)
-  panel.append(head, main, banner, dock);
+  panel.append(head, main, banner, tableStrip, dock);
 
   // ---- popovers: one open at a time; a click elsewhere or Escape closes it ----
   let popover: "model" | "lock" | "context" | null = null;
@@ -568,6 +583,98 @@ function createDrawer(mount: Mount): Drawer {
       if (canSend(status())) request(kind, kind === "edit_undo" ? { cell_id: cellId, reason: reason ?? "" } : { cell_id: cellId });
     },
   });
+
+  // ---- the agent's table changes, listed above the composer: Keep, or Undo with an optional reason ----
+  const tableState: TableEditState = { asking: new Map(), sent: new Set() };
+  let tableSig = "";
+  function renderTableEdits(): void {
+    const edits = readTableEdits(model.get("table_edits"));
+    pruneState(edits, tableState);
+    const busy = !canSend(status());
+    if (!busy && wasTableBusy) tableState.sent.clear(); // the agent is done: an edit still listed was not undone, and can be tried again
+    wasTableBusy = busy;
+    const sig = stripSignature(edits, busy, tableState);
+    if (sig === tableSig) return;
+    tableSig = sig;
+    const hadFocus = shadow.activeElement !== null && tableStrip.contains(shadow.activeElement);
+    tableStrip.hidden = edits.length === 0 || isReviewer();
+    tableStrip.replaceChildren(...edits.map((edit) => tableRow(edit, busy)));
+    if (hadFocus && !(shadow.activeElement && tableStrip.contains(shadow.activeElement))) {
+      (tableStrip.querySelector<HTMLInputElement>(".te-ask input") ?? tableStrip.querySelector<HTMLElement>("button"))?.focus();
+    }
+    if (stick) list.scrollTop = list.scrollHeight;
+  }
+  let wasTableBusy = false;
+  function tableRow(edit: TableEdit, busy: boolean): HTMLElement {
+    const row = div("te-row");
+    row.dataset.editId = edit.id;
+    const main = div("te-main");
+    const label = div("te-label", "span");
+    label.textContent = edit.label.slice(0, MAX_LABEL_CHARS);
+    label.title = edit.label;
+    const make = (text: string, className: string, aria: string, onClick: () => void, off = busy): HTMLButtonElement => {
+      const b = button(text, `text-btn ${className}`, onClick);
+      b.disabled = off;
+      b.title = busy ? "The agent is working" : aria;
+      b.setAttribute("aria-label", aria);
+      return b;
+    };
+    const send = (kind: "edit_keep" | "edit_undo", reason = ""): void => {
+      if (canSend(status())) request(kind, decisionRequest(kind, edit.id, reason));
+    };
+    main.append(label, make("Keep", "primary te-keep", "Keep the agent's change", () => send("edit_keep")));
+    const asking = tableState.asking.get(edit.id);
+    if (asking === undefined) {
+      main.appendChild(make("Undo", "te-undo", "Undo the agent's change and put the table back as it was", () => {
+        tableState.asking.set(edit.id, "");
+        tableSig = "";
+        renderTableEdits();
+      }));
+    }
+    row.appendChild(main);
+    if (asking !== undefined) {
+      const sent = tableState.sent.has(edit.id);
+      const ask = div("te-ask");
+      const reason = document.createElement("input");
+      reason.type = "text";
+      reason.className = "te-reason";
+      reason.value = asking;
+      reason.placeholder = "Why? (optional)";
+      reason.maxLength = REASON_MAX_CHARS;
+      reason.disabled = busy || sent;
+      reason.setAttribute("aria-label", "Reason for undoing this change (optional)");
+      const confirm = (): void => {
+        if (tableState.sent.has(edit.id)) return;
+        tableState.sent.add(edit.id);
+        tableSig = "";
+        send("edit_undo", reason.value);
+        renderTableEdits();
+      };
+      const cancel = (): void => {
+        tableState.asking.delete(edit.id);
+        tableSig = "";
+        renderTableEdits();
+      };
+      reason.addEventListener("input", () => tableState.asking.set(edit.id, reason.value));
+      reason.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          confirm();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancel();
+        }
+      });
+      ask.append(
+        reason,
+        make("Undo", "te-confirm", "Undo the agent's change", confirm, busy || sent),
+        make("Cancel", "te-cancel", "Keep the change for now and decide later", cancel, busy || sent),
+      );
+      row.appendChild(ask);
+    }
+    return row;
+  }
 
   // ---- the composer ----
   function renderSend(): void {
@@ -1096,6 +1203,7 @@ function createDrawer(mount: Mount): Drawer {
       showPopover();
     }
     renderSend();
+    renderTableEdits();
     renderList();
     renderFraming();
     locks?.refresh();
@@ -1197,6 +1305,7 @@ function createDrawer(mount: Mount): Drawer {
     items: renderList,
     status: renderStatus,
     edits: () => marks.refresh(),
+    tableEdits: renderTableEdits,
     framing: () => renderFraming(),
     config: () => {
       renderHeader();
@@ -1265,6 +1374,7 @@ export function armChatDrawer(model: ChatModel, el: HTMLElement, root: HTMLEleme
     ["change:chat_config", ifOwner((d) => d.config())],
     ["change:unlocked_cells", ifOwner((d) => d.config())],
     ["change:cell_edits", ifOwner((d) => d.edits())],
+    ["change:table_edits", ifOwner((d) => d.tableEdits())],
     ["change:chat_framing", ifOwner((d) => d.framing())],
     ["change:chat_enabled", reconcile],
   ];

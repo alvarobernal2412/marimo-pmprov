@@ -86,6 +86,13 @@ def recorded_chart_tabs(charts: list) -> dict:
     for table, builder in charts:
         if not builder:
             continue
+        if "removed" in builder:  # not a chart: tabs that were taken away (`PmprovAdapter.forget_chart_tabs`); a later chart can add them again
+            gone = set(builder["removed"])
+            for name in builder.get("tables") or list(tabs_of):
+                tabs_of[name] = [t for t in tabs_of.get(name, []) if t.get("tabName") not in gone]
+            for name in gone:
+                shared.get(builder.get("cellId"), {}).pop(name, None)
+            continue
         cell, tabs = builder["cellId"], builder["tabs"]
         if all(isinstance(t, dict) and t.get(TABLE_OF_TAB) for t in tabs):
             for name in {t[TABLE_OF_TAB] for t in tabs} | {table}:

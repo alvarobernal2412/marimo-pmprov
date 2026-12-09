@@ -94,6 +94,16 @@ def _picture_of(png: bytes | None) -> bytes | None:
     return bytes(png)
 
 
+REMOVE_STEP = "remove_chart_tabs"  # the step `forget_chart_tabs` records: chart tabs that were taken away
+
+
+def _drop_tabs(tabs_by: dict, keys: list, gone) -> None:
+    """Take the tabs named in `gone` out of `tabs_by[key]` for each key (in place)."""
+    for key in keys:
+        if key in tabs_by:
+            tabs_by[key] = [t for t in tabs_by[key] if t.get("tabName") not in gone]
+
+
 def _chart_key(table_name: str, settings: dict) -> str:
     """One recorded chart: its table and the settings the chart builder showed."""
     return json.dumps([table_name, settings], sort_keys=True, default=str)
@@ -374,7 +384,8 @@ class PmprovAdapter:
         return max(candidates, key=lambda s: s["timestamp"])["output_state_id"]
 
     def record_chart(
-        self, artifact_id: str, artifact_name: str, settings: dict, png: bytes | None = None, builder: dict | None = None
+        self, artifact_id: str, artifact_name: str, settings: dict, png: bytes | None = None, builder: dict | None = None,
+        agent: Any = None,
     ) -> dict | None:
         """Record a chart built in marimo's Visualize tab as a step of the history: which table it is about and its settings.
 
@@ -391,6 +402,10 @@ class PmprovAdapter:
           restart, a reload), the answer is that of the step that recorded these settings, so the chart can still be anchored. It
           is recorded again only when that step has no picture and this call brings one.
         - without `builder`, a call with the settings already recorded for that table returns None.
+
+        `agent` (optional) records the step as that agent's instead of the current actor's (the analyst's, outside an acting block): a
+        pmprov `Agent` registered in the tracker, or its `agent_id`. The panel passes it for a chart that an agent added through
+        `ProvenancePanel.table_request`; an unknown agent is ignored (the step is then the current actor's).
         """
         settings = dict(settings)
         builder = valid_builder_state(builder)
@@ -418,6 +433,7 @@ class PmprovAdapter:
             args=[artifact_name, settings] + ([json.dumps(builder, sort_keys=True)] if builder is not None else []),
             kwargs={},
             targets=["chart_image"] if picture is not None else [],
+            **self._agent_argument(agent),
         )
         state_id = self.latest_state_id("visualize_chart")
         # an annotation targets the state that produced an output (see variable_for_artifact), so that is the chart's artifact id
@@ -429,6 +445,39 @@ class PmprovAdapter:
                 self._chart_tabs[artifact_name] = tabs
                 self._cell_tabs[builder["cellId"]] = tabs
         return answer
+
+    def forget_chart_tabs(self, tab_names: list, tables: list | None = None, cell: str | None = None) -> None:
+        """Chart tabs were taken away from the page (a provider removed them through `table_request`): they are no longer to be restored.
+
+        `tables` (names of tables) and `cell` say where, as far as the panel knows; without them the tabs of that name go from every
+        table. The removal is kept in the history as a step of its own (`remove_chart_tabs`, the current actor's), so that a resumed
+        history does not bring them back; a chart recorded later can add a tab of that name again."""
+        gone = [n for n in tab_names if isinstance(n, str) and n]
+        if not gone:
+            return
+        with self._chart_lock:
+            self._read_recorded_charts()
+            _drop_tabs(self._chart_tabs, tables or list(self._chart_tabs), gone)
+            _drop_tabs(self._cell_tabs, [cell] if cell else list(self._cell_tabs), gone)
+            for answers in (self._chart_tabs, self._cell_tabs):
+                for key in [k for k, v in answers.items() if not v]:
+                    del answers[key]
+        self._rt.trace_step(
+            func=lambda tabs, tables, cell: None,
+            func_name=REMOVE_STEP,
+            raw_line="remove_chart_tabs(...)",
+            args=[json.dumps(gone), json.dumps(list(tables or [])), cell or ""],
+            kwargs={},
+            targets=[],
+        )
+
+    def _agent_argument(self, agent: Any) -> dict:
+        """`trace_step`'s `agent=` for a pmprov Agent or an agent id registered in the tracker; nothing for anything else."""
+        registered = getattr(self._rt, "_registered_agents", None)
+        agent_id = agent if isinstance(agent, str) else getattr(agent, "agent_id", None)
+        if agent_id and isinstance(registered, dict) and agent_id in registered:
+            return {"agent": registered[agent_id]}
+        return {}
 
     def charts_to_restore(self, cells: dict | None = None) -> dict[str, list[dict]]:
         """cell id -> the chart tabs to put back into a browser that lacks them. What the panel hands to the page.
@@ -458,6 +507,15 @@ class PmprovAdapter:
             pictured = {s["output_state_id"] for s in stored if str(s.get("raw_line") or "").startswith("chart_image")}
             charts = []
             for state_id, node in self.get_tree().nodes.items():
+                if node.operation.name == REMOVE_STEP:
+                    try:
+                        gone, tables = json.loads(node.params.get("tabs") or "[]"), json.loads(node.params.get("tables") or "[]")
+                    except ValueError:
+                        continue
+                    cell = str(node.params.get("cell") or "")
+                    _drop_tabs(self._cell_tabs, [cell] if cell else list(self._cell_tabs), gone)
+                    charts.append((None, {"removed": gone, "tables": tables, "cellId": cell}))
+                    continue
                 if node.operation.name != "visualize_chart":
                     continue
                 table, settings = str(node.params.get("table", "")), dict(node.params.get("settings") or {})

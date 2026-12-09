@@ -298,6 +298,8 @@ export function armChartCapture(model: AnyModel, panelRoot: HTMLElement, pollMs 
         settings,
         ...(picture ? { image: picture.png } : {}),
         ...(builder ? { builder } : {}),
+        // the tab this chart was drawn from, so the panel can tell it from the other tabs of the cell
+        ...(tab ? { tabName: tab.tabName } : {}),
       });
       model.save_changes();
     }

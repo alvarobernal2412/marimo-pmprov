@@ -682,6 +682,44 @@ def test_a_realistic_sized_builder_state_comes_back_whole(rt):
     assert PmprovAdapter(rt).charts_to_restore() == {"MJUe": builder["tabs"]}
 
 
+def _two_tabs(cell):
+    first, second = _builder(cell)["tabs"][0], _builder(cell, "line", "cost")["tabs"][0]
+    return first, second
+
+
+def _record_two_tabs(adapter):
+    first, second = _two_tabs("MJUe")
+    adapter.record_chart("a", "case_log", CHART, builder={"cellId": "MJUe", "tabs": [first]})
+    adapter.record_chart("a", "case_log", {**CHART, "chart_type": "Line"}, builder={"cellId": "MJUe", "tabs": [first, second]})
+    return first, second
+
+
+def test_a_removed_chart_tab_is_no_longer_restored(rt):
+    adapter = PmprovAdapter(rt)
+    first, second = _record_two_tabs(adapter)
+    adapter.forget_chart_tabs([second["tabName"]], tables=["case_log"], cell="MJUe")
+    assert adapter.charts_to_restore() == {"MJUe": [first]}
+    assert adapter.charts_to_restore({"case_log": "MJUe"}) == {"MJUe": [first]}
+
+
+def test_a_removed_chart_tab_stays_removed_after_a_restart(rt):
+    adapter = PmprovAdapter(rt)
+    first, second = _record_two_tabs(adapter)
+    adapter.forget_chart_tabs([second["tabName"]], tables=["case_log"], cell="MJUe")
+    resumed = PmprovAdapter(rt)  # a new process over the same stored history
+    assert resumed.charts_to_restore() == {"MJUe": [first]}
+    assert resumed.charts_to_restore({"case_log": "MJUe"}) == {"MJUe": [first]}
+
+
+def test_removing_the_only_tab_restores_nothing_and_a_chart_recorded_later_can_bring_a_tab_back(rt):
+    adapter = PmprovAdapter(rt)
+    first, second = _record_two_tabs(adapter)
+    adapter.forget_chart_tabs([first["tabName"], second["tabName"]])  # no table or cell known: by name, everywhere
+    assert PmprovAdapter(rt).charts_to_restore({"case_log": "MJUe"}) == {}
+    adapter.record_chart("a", "case_log", {**CHART, "chart_type": "Area"}, builder={"cellId": "MJUe", "tabs": [second]})
+    assert PmprovAdapter(rt).charts_to_restore({"case_log": "MJUe"}) == {"MJUe": [second]}
+
+
 def test_charts_recorded_without_a_builder_state_restore_nothing(rt):
     # histories made before the builder state was kept, and sources that did not read it
     adapter = PmprovAdapter(rt)
@@ -898,3 +936,21 @@ def test_deleting_a_confirmed_note_forgets_its_confirmation_and_an_edit_keeps_it
 
     adapter.remove_annotation(ai_note)
     assert adapter._read_confirmed() == {}
+
+
+
+@needs_agents
+def test_record_chart_as_an_agent_is_that_agents_step_and_the_default_is_the_analysts(rt, event_log):
+    rt.trace_step(func=lambda df: df.assign(x=1), func_name="f", raw_line="df=f(df)", args=[event_log], kwargs={}, targets=["df"])
+    adapter = PmprovAdapter(rt)
+    ai = rt.register_agent("claude", model="claude-test-1")
+
+    by_agent = adapter.record_chart("a", "case_log", CHART, agent=ai)
+    by_id = adapter.record_chart("b", "case_log", {**CHART, "x": "other"}, agent=ai.agent_id)
+    by_analyst = adapter.record_chart("c", "case_log", {**CHART, "x": "third"})
+    by_unknown = adapter.record_chart("d", "case_log", {**CHART, "x": "fourth"}, agent="nobody")
+
+    tree = adapter.get_tree()
+    kinds = {sid: tree.nodes[sid].agent.agent_type for sid in (by_agent["stateId"], by_id["stateId"], by_analyst["stateId"], by_unknown["stateId"])}
+    assert list(kinds.values()) == ["ai", "ai", "human", "human"]
+    assert tree.nodes[by_agent["stateId"]].agent.model == "claude-test-1"

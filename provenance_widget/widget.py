@@ -4,10 +4,12 @@ import base64
 import concurrent.futures
 import inspect
 import logging
+import math
 import pathlib
 import re
 import threading
 import time
+import uuid
 import warnings
 
 import anywidget
@@ -20,6 +22,7 @@ from provenance_widget.element_snapshot import SNAPSHOT_IMAGE_MAX_BYTES
 from provenance_widget.interfaces import EmptyProvenanceSource, ProvenanceSource, confirmation_of, is_agent_note
 from provenance_widget.serialize import tree_to_json
 from provenance_widget.snapshot import INITIAL_STATE, Snapshot
+from provenance_widget.table_control import ChartClaims, added_tabs, cell_of_table, clean_reply, clean_request
 from provenance_widget.visualize import enable_chart_builder
 
 _log = logging.getLogger(__name__)
@@ -96,9 +99,16 @@ class ProvenanceWidget(anywidget.AnyWidget):
     unlocked_cells = traitlets.List([]).tag(sync=True)
     # The agent's edits to cells that the analyst has not kept or undone yet: [{"cell_id", "kind": "edited"|"added", "before", "after"}]
     cell_edits = traitlets.List(traitlets.Dict()).tag(sync=True)
+    # The agent's changes to tables that the analyst has not kept or undone yet, listed above the composer: [{"id": "table:<change>", "kind", "label"}]
+    table_edits = traitlets.List(traitlets.Dict()).tag(sync=True)
     # The analyst's framing of the conversation: {"context", "files": [{"name", "kind", "size", "sha256", "text_chars",
     # "pages"?}]}. Owned by the provider, which echoes what it stored (chat_set_framing).
     chat_framing = traitlets.Dict({}).tag(sync=True)
+    # Table control (ProvenancePanel.table_request): table_requests holds the requests waiting for an answer ([{"id", "kind", "detail",
+    # "timeoutMs"}], kernel -> page, each id handled once per page); the page answers through table_reply ({"id", "phase": "ack" |
+    # "unavailable" | "result", "detail"?}), one at a time.
+    table_requests = traitlets.List([]).tag(sync=True)
+    table_reply = traitlets.Dict({}).tag(sync=True)
 
 
 def _takes(function, name: str) -> bool:
@@ -125,6 +135,26 @@ def _clean_reason(reason) -> str:
     return reason.strip()[:500] if isinstance(reason, str) else ""
 
 
+def clean_table_edits(edits) -> list[dict]:
+    """The pending table edits a provider listed, safe for the page: dicts with a non-empty string id (no repeats), a string kind and a
+    label of at most 200 characters; at most 50 entries; anything else is dropped."""
+    if not isinstance(edits, (list, tuple)):
+        return []
+    cleaned: list[dict] = []
+    seen: set[str] = set()
+    for edit in edits:
+        if len(cleaned) >= 50:
+            break
+        if not isinstance(edit, dict):
+            continue
+        edit_id, kind, label = edit.get("id"), edit.get("kind"), edit.get("label")
+        if not isinstance(edit_id, str) or not edit_id or edit_id in seen:
+            continue
+        seen.add(edit_id)
+        cleaned.append({"id": edit_id, "kind": kind if isinstance(kind, str) else "", "label": (label if isinstance(label, str) else "").strip()[:200]})
+    return cleaned
+
+
 def _takes_builder(record) -> bool:
     """Whether a source's record_chart accepts marimo's builder state (sources written for 0.12 have no such parameter)."""
     return _takes(record, "builder")
@@ -149,6 +179,28 @@ _CHAT_BUSY = ("starting", "working", "stopping")
 # the message being written is sent to the page at most this often (five times a second)
 _CHAT_LIVE_INTERVAL_SECONDS = 0.2
 _CHAT_REQUESTS_REMEMBERED = 500
+# table_request: seconds a page has to say it got the request before "unavailable"; how long an "unavailable" from one page waits for
+# another page (another browser tab with a patched marimo) to answer; the default and the longest wait for marimo's own reply
+_TABLE_ACK_SECONDS = 5.0
+_TABLE_UNAVAILABLE_GRACE_SECONDS = 1.0
+_TABLE_TIMEOUT_SECONDS = 30.0
+_TABLE_TIMEOUT_MAX_SECONDS = 120.0
+_TABLE_PENDING_MAX = 20
+# how long a chart request that ended unanswered ("no answer", "timeout") is still remembered: the page may have applied it, and its reply
+# reaches the kernel late when the kernel was busy; a late success still marks the chart as the actor's
+_TABLE_LATE_SECONDS = 150.0
+_TABLE_LATE_MAX = 20
+
+
+class _TablePending:
+    """One table request waiting for the page: its future, what to claim on success, and its timers."""
+
+    def __init__(self, request_id: str, kind: str, detail: dict, future, actor, timeout: float):
+        self.request_id, self.kind, self.detail, self.future, self.actor = request_id, kind, detail, future, actor
+        self.deadline = time.monotonic() + timeout
+        self.acked = False
+        self.unavailable = False   # a page said it has no table control (stock marimo)
+        self.timer: threading.Timer | None = None
 
 
 class ProvenancePanel:
@@ -255,6 +307,12 @@ class ProvenancePanel:
         self._live_sent_at = 0.0
         if chat is not None:
             self.widget.chat_enabled = True
+        # table control (see table_request): requests waiting for the page, and the charts an actor just added (see _on_chart_event)
+        self._table_pending: dict[str, _TablePending] = {}
+        self._table_late: dict[str, tuple[_TablePending, float]] = {}   # unanswered chart requests: id -> (request, remembered until)
+        self._table_lock = threading.RLock()
+        self._table_claims = ChartClaims()
+        self.widget.observe(self._on_table_reply, names="table_reply")
         # the Inspector's Confirm button also works with no chat provider; every other request needs one (see _on_chat_request)
         self.widget.observe(self._on_chat_request, names="chat_request")
         # Sources like PmprovAdapter grow on their own as the notebook runs
@@ -406,6 +464,153 @@ class ProvenancePanel:
         for commit in pending:
             self._run_write(self._persist_commit, {**commit, "stateId": self.latest_state_id})
 
+    # ---- table control: a provider drives the page's tables (any thread) ----
+
+    def table_request(self, kind: str, detail: dict, timeout: float = _TABLE_TIMEOUT_SECONDS, actor=None) -> concurrent.futures.Future:
+        """Ask the page to apply something to a `mo.ui.table`, or to read it, through marimo's own frontend. Returns a Future at once
+        (never blocks; callable from any thread; wait on the future in a thread that is not the kernel's). Its result is a dict:
+
+        - the page's reply, bounded: {"ok": True, "table", "view": {query, sort, filters, chartBuilderOpen}, "previous": {...},
+          "tabs": [{tabName, chartType, config}], "previousTabs"?} (a "state" request without a table: {"ok": True, "tables": [{table,
+          cellId, view, tabs}]}); or {"ok": False, "error": "<marimo's reason>"} when marimo refused it;
+        - {"ok": False, "error": "unavailable"} when a page said it has no patched marimo (nothing was done);
+        - {"ok": False, "error": "no answer"} when no page took the request within 5 s: none is open, or the kernel was too busy to
+          deliver the answer (a page may still have applied it: the outcome is unknown, not "nothing changed");
+        - {"ok": False, "error": "timeout"} when a page took the request but marimo's reply did not come within `timeout` seconds;
+        - {"ok": False, "error": "invalid request: ..."} for a request that is not acceptable (nothing is sent).
+
+        `kind` is "view", "chart_tabs" or "state" (see interfaces.TableControl for the details). With several pages open on the kernel
+        every page applies it and the first reply decides. `actor` (opaque) marks the chart that a successful chart_tabs request adds
+        as that actor's step (see interfaces.TableControl)."""
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        try:
+            checked = clean_request(kind, detail)
+        except Exception as exc:
+            future.set_result({"ok": False, "error": f"invalid request: {exc}"})
+            return future
+        try:
+            timeout = float(timeout)
+        except Exception:
+            timeout = _TABLE_TIMEOUT_SECONDS
+        if not math.isfinite(timeout):
+            timeout = _TABLE_TIMEOUT_SECONDS
+        timeout = min(max(timeout, 1.0), _TABLE_TIMEOUT_MAX_SECONDS)
+        request_id = uuid.uuid4().hex
+        pending = _TablePending(request_id, kind, checked, future, actor, timeout)
+        with self._table_lock:
+            if len(self._table_pending) >= _TABLE_PENDING_MAX:
+                future.set_result({"ok": False, "error": "too many table requests are waiting"})
+                return future
+            self._table_pending[request_id] = pending
+            try:
+                self._table_schedule(pending, _TABLE_ACK_SECONDS)
+                self.widget.table_requests = [
+                    *self.widget.table_requests,
+                    {"id": request_id, "kind": kind, "detail": checked, "timeoutMs": int(timeout * 1000), "created": int(time.time() * 1000)},
+                ]
+            except Exception:
+                _log.warning("could not hand a table request to the page", exc_info=True)
+                self._table_pending.pop(request_id, None)
+                if pending.timer is not None:
+                    pending.timer.cancel()
+                future.set_result({"ok": False, "error": "unavailable"})
+                return future
+            self._chat_push("table_requests")
+        return future
+
+    def _table_schedule(self, pending: _TablePending, seconds: float) -> None:
+        if pending.timer is not None:
+            pending.timer.cancel()
+        pending.timer = threading.Timer(seconds, self._table_due, args=(pending.request_id,))
+        pending.timer.daemon = True
+        pending.timer.start()
+
+    def _table_due(self, request_id: str) -> None:
+        with self._table_lock:
+            pending = self._table_pending.get(request_id)
+            if pending is None:
+                return
+            if not pending.acked:
+                # "unavailable": a page said it has no table control. Else nobody took the request in time: no page is open, or the kernel was
+                # too busy to deliver the answer (the page may have the request and apply it: the caller must not read this as a refusal)
+                self._table_finish(pending, {"ok": False, "error": "unavailable" if pending.unavailable else "no answer"})
+            elif time.monotonic() >= pending.deadline:
+                self._table_finish(pending, {"ok": False, "error": "timeout"})
+            else:
+                self._table_schedule(pending, pending.deadline - time.monotonic())
+
+    def _table_finish(self, pending: _TablePending, result: dict) -> None:
+        with self._table_lock:
+            if self._table_pending.pop(pending.request_id, None) is None:
+                return  # a later answer for a request that is done
+            if pending.timer is not None:
+                pending.timer.cancel()
+            if pending.actor is not None and pending.kind == "chart_tabs" and result.get("ok"):
+                self._table_claims.add(pending.actor, added_tabs(pending.detail.get("mode", "append"), pending.detail["tabs"], result),
+                                          cell_of_table(pending.detail.get("table")))
+            elif pending.actor is not None and pending.kind == "chart_tabs" and result.get("error") in ("no answer", "timeout"):
+                now = time.monotonic()
+                self._table_late = {k: v for k, v in self._table_late.items() if v[1] > now}
+                if len(self._table_late) < _TABLE_LATE_MAX:
+                    self._table_late[pending.request_id] = (pending, now + _TABLE_LATE_SECONDS)
+            self.widget.table_requests = [r for r in self.widget.table_requests if r.get("id") != pending.request_id]
+            self._chat_push("table_requests")
+        if pending.kind == "chart_tabs" and result.get("ok") and pending.detail.get("mode") == "remove":
+            self._forget_removed_tabs(pending.detail)
+        if not pending.future.done():
+            pending.future.set_result(result)
+
+    def _forget_removed_tabs(self, detail: dict) -> None:
+        """Chart tabs were removed from a table's page: the source stops restoring them (its optional `forget_chart_tabs(tab_names, tables,
+        cell)`), and the page is given the charts again so that it does not put them back."""
+        forget = getattr(self._source, "forget_chart_tabs", None)
+        if not callable(forget) or not self.widget.capture_charts or self._mode != "analyst":
+            return
+        names = [t["tabName"] for t in detail.get("tabs") or [] if isinstance(t, dict) and t.get("tabName")]
+        cell = cell_of_table(detail.get("table"))
+        tables = [name for name, drawn in self._chart_cells.items() if cell and drawn == cell] or None
+        if names:
+            self._run_write(self._forget_chart_tabs, forget, names, tables, cell)
+
+    def _forget_chart_tabs(self, forget, names: list, tables: list | None, cell: str | None) -> None:
+        try:
+            forget(names, tables=tables, cell=cell)
+        except Exception:
+            _log.exception("could not record the removal of chart tabs")
+            return
+        restore = self._charts_to_restore()
+        if restore is not None and restore != self.widget.chart_restore:
+            self.widget.chart_restore = restore
+
+    def _on_table_reply(self, change: dict) -> None:
+        """The page's answer to a table request: an acknowledgement, "unavailable" (no patched marimo), or marimo's reply. The first
+        result resolves the future; later ones (another page) are ignored. Nothing the page sends can raise."""
+        reply = change.get("new") or {}
+        request_id, phase = reply.get("id"), reply.get("phase")
+        if not isinstance(request_id, str):
+            return
+        with self._table_lock:
+            pending = self._table_pending.get(request_id)
+            if pending is None:
+                late = self._table_late.pop(request_id, None)
+                if late is not None and late[1] > time.monotonic() and phase == "result":
+                    result = clean_reply(reply.get("detail"))
+                    if result.get("ok"):   # the caller was told "unknown"; the chart is the actor's all the same
+                        self._table_claims.add(late[0].actor, added_tabs(late[0].detail.get("mode", "append"), late[0].detail["tabs"], result),
+                                               cell_of_table(late[0].detail.get("table")))
+                elif late is not None and phase != "result":
+                    self._table_late[request_id] = late   # an ack or an unavailable of another page does not end the wait
+                return
+            if phase == "ack":
+                pending.acked = True
+                self._table_schedule(pending, max(pending.deadline - time.monotonic(), 0.0) + 2.0)  # the page's own timeout comes first
+            elif phase == "unavailable":
+                if not pending.acked:  # another page may still answer: wait a moment before telling the caller
+                    pending.unavailable = True
+                    self._table_schedule(pending, _TABLE_UNAVAILABLE_GRACE_SECONDS)
+            elif phase == "result":
+                self._table_finish(pending, clean_reply(reply.get("detail")))
+
     # ---- chat: what the provider reports (any thread) ----
 
     def _chat_push(self, *names: str) -> None:
@@ -503,6 +708,13 @@ class ProvenancePanel:
         with self._chat_lock:
             self.widget.cell_edits = [dict(e) for e in edits]
             self._chat_push("cell_edits")
+
+    def chat_set_table_edits(self, edits: list[dict]) -> None:
+        """The agent's pending changes to tables ([{"id": "table:<change>", "kind", "label"}]), listed in the drawer with Keep and Undo
+        (also in app mode). Cleaned: at most 50 entries, strings only, labels at most 200 characters (any thread)."""
+        with self._chat_lock:
+            self.widget.table_edits = clean_table_edits(edits)
+            self._chat_push("table_edits")
 
     def chat_set_framing(self, framing: dict) -> None:
         """The framing of the conversation as the provider stored it (the context text and the context files; any thread)."""
@@ -740,14 +952,20 @@ class ProvenancePanel:
             return
         self._handled_charts.add(event_id)
         builder = valid_builder_state(event.get("builder"))
-        self._run_write(self._record_chart, record, event_id, artifact_id, name, settings, _decode_png(event.get("image")), builder)
+        # a chart an actor just added through table_request is that actor's step (only for a source that takes `agent`)
+        claimed = self._table_claims.match(builder, event.get("tabName")) if _takes(record, "agent") else None
+        self._run_write(self._record_chart, record, event_id, artifact_id, name, settings, _decode_png(event.get("image")), builder, claimed)
 
     def _record_chart(
-        self, record, event_id: str, artifact_id: str, name: str, settings: dict, png: bytes | None, builder: dict | None = None
+        self, record, event_id: str, artifact_id: str, name: str, settings: dict, png: bytes | None, builder: dict | None = None, claimed=None
     ) -> None:
         # marimo's builder state goes only to a source that takes it: an older record_chart(artifact_id, name, settings, png) still works
         extra = {"builder": builder} if builder is not None and _takes_builder(record) else {}
+        if claimed is not None:
+            extra["agent"] = claimed[1]
         recorded = record(artifact_id, name, settings, png, **extra)
+        if claimed is not None and recorded is not None:  # a claim is used up only by a step that was recorded for it
+            self._table_claims.consume(claimed[0])
         if isinstance(recorded, dict):
             self.widget.chart_ack = {"eventId": event_id, **recorded}
         # the page keeps the browser's saved tabs in step with what is recorded (see chart-restore.ts)

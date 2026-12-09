@@ -11,6 +11,7 @@ import { armSidebarResize } from "./sidebar-resize";
 import { armChartCapture } from "./chart-capture";
 import { armChartRestore } from "./chart-restore";
 import { armChatDrawer } from "./chat-drawer";
+import { armTableControl } from "./table-control";
 
 interface AnyModel {
   get(key: string): unknown;
@@ -260,6 +261,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   const chatting = el as HTMLElement & { _pwStopChat?: () => void };
   chatting._pwStopChat?.();
   chatting._pwStopChat = armChatDrawer(model, el, root);
+  // A provider in the kernel can drive marimo's tables through the page (table_request); once per page, whichever mount sees it first.
+  const tabling = el as HTMLElement & { _pwStopTable?: () => void };
+  tabling._pwStopTable?.();
+  tabling._pwStopTable = armTableControl(model, root);
 
   armGutterAffordance(model, (selection) => {
     if (model.get("active_tab") !== "curated" && getVisibleTabs().includes("curated")) {
