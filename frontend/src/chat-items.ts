@@ -5,6 +5,12 @@
 export type ChatRole = "user" | "agent" | "tool" | "notice" | "note" | "plan" | "summary";
 export type ChatStatus = "idle" | "starting" | "working" | "stopping" | "error";
 
+// Whether the conversation has begun: any item that belongs to it (a message, a tool step, a plan, an agent's annotation). Notices and the
+// "since you left" summary are the provider's remarks, not the conversation, and do not count.
+export function hasConversation(items: readonly { role: ChatRole }[]): boolean {
+  return items.some((item) => item.role !== "notice" && item.role !== "summary");
+}
+
 export interface ChatItem {
   id: string;
   role: ChatRole;

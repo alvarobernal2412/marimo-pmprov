@@ -1,6 +1,6 @@
 // `chat_request` is one slot: two values set in the same tick reach the kernel as one. Every request of the page therefore goes through
 // this queue, which hands them over one at a time with a pause between, in order. Consecutive `framing` requests that have not been sent
-// yet are collapsed to the last (it carries both texts); no other kind is. The logic is a small class with an injectable clock (tested
+// yet are collapsed to the last (it carries the whole text); no other kind is. The logic is a small class with an injectable clock (tested
 // with `npm test`); `sendChatRequest` is the queue the drawer and the inspector share.
 
 export const REQUEST_GAP_MS = 40;

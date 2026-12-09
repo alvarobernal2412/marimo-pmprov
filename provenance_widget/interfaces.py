@@ -184,10 +184,10 @@ class ChatProvider(Protocol):
     ``panel.chat_set_cell_edits([{"cell_id", "kind": "edited" | "added", "before", "after"}])``; the page marks those cells.
 
     Optionally, for the analyst's framing of a conversation (a provider without them is simply not asked; the reviewer cannot use them):
-    ``set_framing(question, assumptions)`` (two texts, sent when she stops typing), ``add_context_file(name, data)`` (``data`` is the
+    ``set_framing(context)`` (the text of the Context field, sent when she stops typing), ``add_context_file(name, data)`` (``data`` is the
     file's bytes; only ``.txt``, ``.md``, ``.markdown`` and ``.pdf`` of at most 10 MB reach it, the panel having checked name and size),
     ``remove_context_file(name)`` and ``new_conversation()`` (not called while the agent works). The provider answers with
-    ``panel.chat_set_framing({"question", "assumptions", "files": [{"name", "kind", "size", "sha256", "text_chars", "pages"?}]})``,
+    ``panel.chat_set_framing({"context", "files": [{"name", "kind", "size", "sha256", "text_chars", "pages"?}]})``,
     which the page shows; a file counts as added once the framing lists it.
 
     Optionally, for the plan before acting (the same rules): ``set_plan_first(on)`` when the analyst flips the "Plan first" switch (the provider

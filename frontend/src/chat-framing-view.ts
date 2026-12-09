@@ -1,6 +1,6 @@
-// The analyst's framing form, built from the logic in chat-framing.ts: two growing text fields (Question, Assumptions), an "Attach files"
+// The analyst's Context form, built from the logic in chat-framing.ts: one growing optional text field (Context), an "Attach files"
 // button that also takes files dropped on the form, and the list of attached files with a remove button each. The drawer shows one in
-// the empty chat (the "Before you start" card) and one in the popover of the Context chip. What is shared between them lives at module
+// the empty chat (under the composer, in the "Ask the agent for help" card) and one in the popover of the Context chip. What is shared between them lives at module
 // level: the files still being added, the last notice and the last texts sent. Text goes in through textContent and value only.
 import { autoGrow, button, div, icon, ICONS } from "./chat-dom";
 import {
@@ -11,7 +11,7 @@ export interface FramingFormOptions {
   framing(): Framing;
   // true while the agent works: nothing can be changed then
   busy(): boolean;
-  sendFraming(question: string, assumptions: string): void;
+  sendFraming(context: string): void;
   addFile(name: string, base64: string): void;
   removeFile(name: string): void;
 }
@@ -28,15 +28,18 @@ const GROW_MAX_PX = 5 * LINE_PX + 16;
 const SEND_DELAY_MS = 600;
 
 export const FRAMING_STYLES = `
-.start-card { box-sizing: border-box; width: 100%; margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; text-align: left; }
-.start-title { font-weight: 600; }
-.start-note { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.ask-card { box-sizing: border-box; width: 100%; margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; text-align: left; }
+.ask-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.composer-slot { margin-bottom: 12px; }
+.composer-slot:empty { display: none; }
 .frame { display: flex; flex-direction: column; gap: 8px; }
 .frame.drop { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: 8px; }
 .frame-row { display: flex; flex-direction: column; gap: 4px; }
 .frame-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.frame-optional { font-weight: 400; }
 .frame-field { display: block; width: 100%; box-sizing: border-box; resize: none; overflow: hidden; padding: 8px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--bg); line-height: ${LINE_PX}px; }
+.context-field { min-height: ${3 * LINE_PX + 16}px; }
 .frame-field:disabled { opacity: 0.55; }
 .frame-attach { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .frame-attach .text-btn { display: inline-flex; align-items: center; gap: 4px; }
@@ -52,7 +55,7 @@ export const FRAMING_STYLES = `
 const forms = new Set<{ refresh(): void }>();
 let pending: PendingFile[] = [];
 let notice = "";
-let sent: { question: string; assumptions: string; at: number } | null = null;
+let sent: { context: string; at: number } | null = null;
 let expiry: ReturnType<typeof setTimeout> | null = null;
 // files are read and sent one after another: ten 10 MB files are not ten 14 MB messages at once
 let reading: Promise<void> = Promise.resolve();
@@ -80,25 +83,30 @@ function readAsBase64(file: File): Promise<string> {
 
 const isFocused = (field: HTMLElement): boolean => (field.getRootNode() as ShadowRoot | Document).activeElement === field;
 
-export function createFramingForm(options: FramingFormOptions): FramingForm {
-  const node = div("frame");
-  node.setAttribute("role", "group");
-  node.setAttribute("aria-label", "Framing of the analysis");
+let formCount = 0;
 
-  const field = (label: string, placeholder: string): { row: HTMLElement; input: HTMLTextAreaElement } => {
-    const row = div("frame-row", "label");
-    const text = div("frame-label", "span");
-    text.textContent = label;
-    const input = document.createElement("textarea");
-    input.className = "frame-field";
-    input.rows = 2;
-    input.placeholder = placeholder;
-    input.setAttribute("aria-label", label);
-    row.append(text, input);
-    return { row, input };
-  };
-  const question = field("Question", "What do you want to find out?");
-  const assumptions = field("Assumptions", "What should the agent take as given?");
+export function createFramingForm(options: FramingFormOptions): FramingForm {
+  const node = div("frame"); // named by what holds it: the card, or the popover's dialog
+  formCount += 1;
+  const inputId = `context-text-${formCount}`;
+  const helperId = `context-help-${formCount}`;
+
+  const row = div("frame-row");
+  const label = document.createElement("label");
+  label.className = "frame-label";
+  label.htmlFor = inputId;
+  label.append(document.createTextNode("Context "), div("frame-optional", "span"));
+  label.lastElementChild!.textContent = "(optional)";
+  const input = document.createElement("textarea");
+  input.id = inputId;
+  input.className = "frame-field context-field";
+  input.rows = 3;
+  input.placeholder = "Your goal, what to take as given, background";
+  input.setAttribute("aria-describedby", helperId);
+  const helper = div("frame-hint");
+  helper.id = helperId;
+  helper.textContent = "What should the agent know? For example your goal, your assumptions or the background of the data.";
+  row.append(label, input, helper);
   const grow = (input: HTMLTextAreaElement): void => {
     if (input.isConnected && input.clientWidth > 0) autoGrow(input, GROW_MAX_PX); // a hidden form has no height to measure
   };
@@ -123,7 +131,7 @@ export function createFramingForm(options: FramingFormOptions): FramingForm {
   list.setAttribute("aria-label", "Attached files");
   const notices = div("frame-notice");
   notices.setAttribute("role", "status");
-  node.append(question.row, assumptions.row, attach, list, notices);
+  node.append(row, attach, list, notices);
 
   // ---- the texts: sent when she pauses or leaves the field, and only when they changed ----
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -131,24 +139,19 @@ export function createFramingForm(options: FramingFormOptions): FramingForm {
     if (timer) clearTimeout(timer);
     timer = null;
     if (options.busy()) return;
-    const f = options.framing();
-    const base = sent ?? { question: f.question, assumptions: f.assumptions };
-    if (!framingChanged(base, question.input.value, assumptions.input.value)) return;
-    // both fields always go together, whichever one changed
-    sent = { question: question.input.value, assumptions: assumptions.input.value, at: Date.now() };
-    options.sendFraming(sent.question, sent.assumptions);
+    if (!framingChanged(sent === null ? options.framing().context : sent.context, input.value)) return;
+    sent = { context: input.value, at: Date.now() };
+    options.sendFraming(sent.context);
   }
-  for (const input of [question.input, assumptions.input]) {
-    input.addEventListener("input", () => {
-      grow(input);
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(flush, SEND_DELAY_MS);
-    });
-    input.addEventListener("blur", () => {
-      flush();
-      refresh(); // what the provider made of the text (trimmed, say) is shown now that the field is left
-    });
-  }
+  input.addEventListener("input", () => {
+    grow(input);
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, SEND_DELAY_MS);
+  });
+  input.addEventListener("blur", () => {
+    flush();
+    refresh(); // what the provider made of the text (trimmed, say) is shown now that the field is left
+  });
 
   // ---- the files ----
   function addFiles(files: File[]): void {
@@ -235,17 +238,17 @@ export function createFramingForm(options: FramingFormOptions): FramingForm {
       pending = settled.pending;
       if (settled.failed.length > 0) notice = `${settled.failed.join(", ")} could not be added.`;
     }
-    for (const [form, value, which] of [[question, framing.question, "question"], [assumptions, framing.assumptions, "assumptions"]] as const) {
-      form.input.disabled = busy;
-      const next = echoValue({
-        local: form.input.value, echo: value, sent: sent ? sent[which] : null, sentAt: sent?.at ?? 0, focused: isFocused(form.input), now: Date.now(),
-      });
-      if (next !== null) {
-        form.input.value = next;
-        if (sent) sent = { ...sent, [which]: next }; // this field is what the provider holds again
-      }
-      if (!isFocused(form.input)) grow(form.input); // typing grows it already; measuring again would reset a long field's scroll
+    input.disabled = busy;
+    const next = echoValue({
+      local: input.value, echo: framing.context, sent: sent ? sent.context : null, sentAt: sent?.at ?? 0, focused: isFocused(input), now: Date.now(),
+    });
+    if (next !== null) {
+      input.value = next;
+      if (sent) sent = { ...sent, context: next }; // this field is what the provider holds again
     }
+    if (!isFocused(input)) grow(input); // typing grows it already; measuring again would reset a long field's scroll
+    // text typed while the agent was busy (the other tab sent the first message, say) was held back: it goes now that the agent is idle
+    if (!busy && timer === null && framingChanged(sent === null ? framing.context : sent.context, input.value)) flush();
     attachButton.disabled = busy;
     // a file being replaced shows once, as "adding…"; focus stays at the same place in the list when a row goes away
     const adding = new Set(pending.map((p) => p.name));
@@ -272,7 +275,7 @@ export function createFramingForm(options: FramingFormOptions): FramingForm {
   return {
     node,
     refresh,
-    focus: () => question.input.focus(),
+    focus: () => input.focus(),
     destroy() {
       flush();
       forms.delete(handle);

@@ -96,7 +96,7 @@ class ProvenanceWidget(anywidget.AnyWidget):
     unlocked_cells = traitlets.List([]).tag(sync=True)
     # The agent's edits to cells that the analyst has not kept or undone yet: [{"cell_id", "kind": "edited"|"added", "before", "after"}]
     cell_edits = traitlets.List(traitlets.Dict()).tag(sync=True)
-    # The analyst's framing of the conversation: {"question", "assumptions", "files": [{"name", "kind", "size", "sha256", "text_chars",
+    # The analyst's framing of the conversation: {"context", "files": [{"name", "kind", "size", "sha256", "text_chars",
     # "pages"?}]}. Owned by the provider, which echoes what it stored (chat_set_framing).
     chat_framing = traitlets.Dict({}).tag(sync=True)
 
@@ -505,7 +505,7 @@ class ProvenancePanel:
             self._chat_push("cell_edits")
 
     def chat_set_framing(self, framing: dict) -> None:
-        """The framing of the conversation as the provider stored it (question, assumptions and the context files; any thread)."""
+        """The framing of the conversation as the provider stored it (the context text and the context files; any thread)."""
         with self._chat_lock:
             self.widget.chat_framing = clean_framing(framing)
             self._chat_push("chat_framing")
@@ -600,9 +600,9 @@ class ProvenancePanel:
         if self.widget.chat_status.get("status") in _CHAT_BUSY and kind != "new_conversation":
             return  # the framing waits while the agent works (the page disables it too)
         if kind == "framing":
-            question, assumptions = request.get("question"), request.get("assumptions")
-            if isinstance(question, str) and isinstance(assumptions, str):
-                method(question, assumptions)
+            context = request.get("context")
+            if isinstance(context, str):
+                method(context)
         elif kind == "context_add":
             name = safe_file_name(request.get("name"))
             data = decode_context_file(name, request.get("data"))

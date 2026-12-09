@@ -233,3 +233,12 @@ test("the chat width stays between what the composer needs and 70% of the window
   assert.equal(clampChatWidth(NaN, 1600), 380);
   assert.equal(clampChatWidth(0, 1600), 380);
 });
+
+const { hasConversation } = await load("chat-items.ts");
+
+test("the conversation has begun only with a message, a step, a plan or an annotation, never with notices or a summary card", () => {
+  const item = (role) => ({ id: role, role, text: "x", time: "" });
+  assert.equal(hasConversation([]), false);
+  assert.equal(hasConversation([item("notice"), item("summary"), item("notice")]), false);
+  for (const role of ["user", "agent", "tool", "plan", "note"]) assert.equal(hasConversation([item("summary"), item(role)]), true, role);
+});

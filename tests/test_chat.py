@@ -391,8 +391,8 @@ def test_reviewers_cannot_keep_or_undo_edits():
 
 
 class Framing(FakeProvider):
-    def set_framing(self, question, assumptions):
-        self.calls.append(("set_framing", question, assumptions))
+    def set_framing(self, context):
+        self.calls.append(("set_framing", context))
 
     def add_context_file(self, name, data):
         self.calls.append(("add_context_file", name, data))
@@ -412,19 +412,37 @@ def test_the_framing_is_stored_cleaned_and_pushed():
     panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
     assert panel.widget.chat_framing == {}
     files = [{"name": "a.md", "kind": "md", "size": 3, "sha256": "x", "text_chars": 3}]
-    panel.chat_set_framing({"question": "Why?", "assumptions": 7, "files": files + ["junk"], "extra": 1})
-    assert panel.widget.chat_framing == {"question": "Why?", "assumptions": "", "files": files}
+    panel.chat_set_framing({"context": "Why?", "files": files + ["junk"], "extra": 1})
+    assert panel.widget.chat_framing == {"context": "Why?", "files": files}
+    panel.chat_set_framing({"context": 7, "files": files})   # a text that is not a text is empty
+    assert panel.widget.chat_framing == {"context": "", "files": files}
     files[0]["name"] = "changed"
     assert panel.widget.chat_framing["files"][0]["name"] == "a.md"
     panel.chat_set_framing(None)
-    assert panel.widget.chat_framing == {"question": "", "assumptions": "", "files": []}
+    assert panel.widget.chat_framing == {"context": "", "files": []}
+
+
+def test_an_older_framing_is_not_cut_when_its_texts_are_joined():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    panel.chat_set_framing({"question": "q" * 3000, "assumptions": "a" * 3000})
+    assert panel.widget.chat_framing["context"] == "q" * 3000 + "\n\n" + "a" * 3000
+
+
+def test_an_older_framing_reads_its_texts_as_the_context():
+    panel = ProvenancePanel(source=MockProvenanceSource(), chat=FakeProvider())
+    panel.chat_set_framing({"question": "Why?", "assumptions": "  ", "files": []})
+    assert panel.widget.chat_framing == {"context": "Why?", "files": []}
+    panel.chat_set_framing({"question": "Why?", "assumptions": "Dates are UTC", "files": []})
+    assert panel.widget.chat_framing["context"] == "Why?\n\nDates are UTC"
+    panel.chat_set_framing({"question": "ignored", "context": "kept", "files": []})
+    assert panel.widget.chat_framing["context"] == "kept"
 
 
 def test_framing_requests_reach_the_provider_once_and_files_arrive_as_bytes():
     provider = Framing()
     panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
     requests = [
-        {"id": "f1", "kind": "framing", "question": "Q", "assumptions": "A"},
+        {"id": "f1", "kind": "framing", "context": "Q"},
         {"id": "f2", "kind": "context_add", "name": "notes.MD", "data": _b64(b"# hello")},
         {"id": "f3", "kind": "context_remove", "name": "notes.MD"},
         {"id": "f4", "kind": "new_conversation"},
@@ -434,7 +452,7 @@ def test_framing_requests_reach_the_provider_once_and_files_arrive_as_bytes():
         panel.widget.chat_request = {"id": "other", "kind": "bogus"}
         panel.widget.chat_request = request
     assert provider.calls[1:] == [
-        ("set_framing", "Q", "A"), ("add_context_file", "notes.md", b"# hello"), ("remove_context_file", "notes.md"), ("new_conversation",),
+        ("set_framing", "Q"), ("add_context_file", "notes.md", b"# hello"), ("remove_context_file", "notes.md"), ("new_conversation",),
     ]
 
 
@@ -450,7 +468,7 @@ def test_context_files_with_a_wrong_extension_bad_data_or_too_large_are_refused(
         {"kind": "context_add", "name": "a.txt", "data": 5},
         {"kind": "context_add", "name": 5, "data": _b64(b"x")},
         {"kind": "context_add", "name": "a.pdf", "data": too_big},
-        {"kind": "framing", "question": 1, "assumptions": "a"},
+        {"kind": "framing", "context": 1},
         {"kind": "context_remove", "name": ""},
     ]):
         panel.widget.chat_request = {"id": f"r{n}", **request}
@@ -464,7 +482,7 @@ def test_framing_requests_to_a_provider_without_the_methods_are_harmless():
     provider = FakeProvider()
     panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
     for n, request in enumerate([
-        {"kind": "framing", "question": "Q", "assumptions": "A"}, {"kind": "context_add", "name": "a.txt", "data": _b64(b"x")},
+        {"kind": "framing", "context": "Q"}, {"kind": "context_add", "name": "a.txt", "data": _b64(b"x")},
         {"kind": "context_remove", "name": "a.txt"}, {"kind": "new_conversation"},
     ]):
         panel.widget.chat_request = {"id": f"r{n}", **request}
@@ -495,7 +513,7 @@ def test_a_new_conversation_is_refused_while_the_agent_works_and_reviewers_canno
 
     reviewer_provider = Framing()
     reviewer = ProvenancePanel(source=MockProvenanceSource(), chat=reviewer_provider, mode="reviewer")
-    reviewer.widget.chat_request = {"id": "f1", "kind": "framing", "question": "Q", "assumptions": "A"}
+    reviewer.widget.chat_request = {"id": "f1", "kind": "framing", "context": "Q"}
     reviewer.widget.chat_request = {"id": "n1", "kind": "new_conversation"}
     assert reviewer_provider.calls == [("attach",)]
 
@@ -771,7 +789,7 @@ def test_the_framing_cannot_change_while_the_agent_works():
     panel = ProvenancePanel(source=MockProvenanceSource(), chat=provider)
     panel.chat_status("working")
     for n, request in enumerate([
-        {"kind": "framing", "question": "Q", "assumptions": "A"}, {"kind": "context_add", "name": "a.txt", "data": _b64(b"x")},
+        {"kind": "framing", "context": "Q"}, {"kind": "context_add", "name": "a.txt", "data": _b64(b"x")},
         {"kind": "context_remove", "name": "a.txt"},
     ]):
         panel.widget.chat_request = {"id": f"w{n}", **request}

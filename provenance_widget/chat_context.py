@@ -52,11 +52,15 @@ def decode_context_file(name, data) -> bytes | None:
 
 
 def clean_framing(framing) -> dict:
-    """A framing as the page shows it: `{"question", "assumptions", "files"}` with texts and a list of file entries (anything else is dropped)."""
+    """A framing as the page shows it: `{"context", "files"}` with the context text and a list of file entries (anything else is dropped).
+    An older framing, with a "question" and "assumptions" instead of a "context", reads as the non-empty old texts joined by a blank line."""
     framing = framing if isinstance(framing, dict) else {}
     files = framing.get("files")
+    context = framing.get("context")
+    if not isinstance(context, str):
+        old = [framing.get(k) for k in ("question", "assumptions")]
+        context = "\n\n".join(t for t in old if isinstance(t, str) and t.strip())
     return {
-        "question": framing.get("question") if isinstance(framing.get("question"), str) else "",
-        "assumptions": framing.get("assumptions") if isinstance(framing.get("assumptions"), str) else "",
+        "context": context,
         "files": [dict(f) for f in files if isinstance(f, dict)] if isinstance(files, list) else [],
     }

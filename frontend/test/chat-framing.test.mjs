@@ -19,13 +19,23 @@ const {
 } = await load("chat-framing.ts");
 
 test("a framing is read from the trait, whatever it holds", () => {
-  assert.deepEqual(readFraming(undefined), { question: "", assumptions: "", files: [] });
-  assert.deepEqual(readFraming({}), { question: "", assumptions: "", files: [] });
-  assert.deepEqual(readFraming({ question: 3, assumptions: "a", files: [{ name: "x.md" }, 5, null, {}] }), {
-    question: "", assumptions: "a", files: [{ name: "x.md" }],
-  });
-  assert.equal(isFramingEmpty(readFraming({ question: "  " })), true);
+  assert.deepEqual(readFraming(undefined), { context: "", files: [] });
+  assert.deepEqual(readFraming({}), { context: "", files: [] });
+  assert.deepEqual(readFraming({ context: "goal", files: [{ name: "x.md" }] }), { context: "goal", files: [{ name: "x.md" }] });
+  assert.deepEqual(readFraming({ context: 3, files: [{ name: "x.md" }, 5, null, {}] }), { context: "", files: [{ name: "x.md" }] });
+  assert.equal(isFramingEmpty(readFraming({ context: "  " })), true);
+  assert.equal(isFramingEmpty(readFraming({ context: "a" })), false);
   assert.equal(isFramingEmpty(readFraming({ files: [{ name: "x.md" }] })), false);
+});
+
+test("an older framing reads its question and assumptions as the context", () => {
+  assert.equal(readFraming({ question: "Why?", assumptions: "UTC dates" }).context, "Why?\n\nUTC dates");
+  assert.equal(readFraming({ question: "Why?", assumptions: "  " }).context, "Why?");
+  assert.equal(readFraming({ question: "", assumptions: "UTC dates", files: [{ name: "x.md" }] }).context, "UTC dates");
+  assert.equal(readFraming({ question: 4, assumptions: null }).context, "");
+  assert.equal(readFraming({ question: "old", context: "new" }).context, "new", "a context wins over the old texts");
+  assert.equal(isFramingEmpty(readFraming({ question: "Why?" })), false);
+  assert.equal("question" in readFraming({ question: "Why?" }), false);
 });
 
 test("only text, markdown and pdf files up to 10 MB are accepted, at most ten", () => {
@@ -79,9 +89,9 @@ test("the chip counts the files, and a text is sent only when it changed", () =>
   assert.equal(contextChipLabel(readFraming({})), "Context");
   assert.equal(contextChipLabel(readFraming({ files: [{ name: "a.md" }] })), "Context, 1 file");
   assert.equal(contextChipLabel(readFraming({ files: [{ name: "a.md" }, { name: "b.md" }] })), "Context, 2 files");
-  assert.equal(framingChanged(null, "", ""), true);
-  assert.equal(framingChanged({ question: "q", assumptions: "a" }, "q", "a"), false);
-  assert.equal(framingChanged({ question: "q", assumptions: "a" }, "q", "b"), true);
+  assert.equal(framingChanged("q", "q"), false);
+  assert.equal(framingChanged("q", "b"), true);
+  assert.equal(framingChanged("", ""), false);
 });
 
 const BS = String.fromCharCode(92);
@@ -132,4 +142,37 @@ test("an echo never overwrites a field that has the focus or holds text not sent
 test("an echo that differs from what was sent is accepted once the moment has passed", () => {
   assert.equal(echo({ local: "q", echo: "", sent: "q", sentAt: 100000 - ECHO_STALE_MS }), "");
   assert.equal(echo({ local: "q", echo: "q", sent: "q", sentAt: 100000 - 10 }), null);
+});
+
+const { contextBlock, CONTEXT_CLAMP_LINES, CONTEXT_CLAMP_CHARS } = await load("chat-framing.ts");
+
+test("the Context block shows the text and the file names, and is absent for an empty framing", () => {
+  assert.equal(contextBlock(readFraming({})), null);
+  assert.equal(contextBlock(readFraming({ context: "  \n " })), null);
+  assert.deepEqual(contextBlock(readFraming({ context: "Loans, UTC dates" })), { text: "Loans, UTC dates", files: [], long: false });
+  assert.deepEqual(contextBlock(readFraming({ files: [{ name: "a.md" }, { name: "b.pdf" }] })), { text: "", files: ["a.md", "b.pdf"], long: false });
+  const both = contextBlock(readFraming({ context: "goal", files: [{ name: "a.md" }] }));
+  assert.deepEqual(both, { text: "goal", files: ["a.md"], long: false });
+});
+
+test("the Context block keeps line breaks and indentation, and drops only blank lines around the text", () => {
+  assert.equal(contextBlock(readFraming({ context: "\n\n  first\n    second  \n\n" })).text, "  first\n    second");
+});
+
+test("a long context is clamped, by lines or by characters", () => {
+  const lines = (n) => Array.from({ length: n }, (_, i) => `l${i}`).join("\n");
+  assert.equal(contextBlock(readFraming({ context: lines(CONTEXT_CLAMP_LINES) })).long, false);
+  assert.equal(contextBlock(readFraming({ context: lines(CONTEXT_CLAMP_LINES + 1) })).long, true);
+  assert.equal(contextBlock(readFraming({ context: "x".repeat(CONTEXT_CLAMP_CHARS) })).long, false);
+  assert.equal(contextBlock(readFraming({ context: "x".repeat(CONTEXT_CLAMP_CHARS + 1) })).long, true);
+});
+
+test("an older stored framing gives a Context block of its joined texts", () => {
+  assert.equal(contextBlock(readFraming({ question: "Why?", assumptions: "UTC" })).text, "Why?\n\nUTC");
+});
+
+test("an older framing with two long texts is read whole, and is not empty", () => {
+  const read = readFraming({ question: "q".repeat(3000), assumptions: "a".repeat(3000) });
+  assert.equal(read.context, "q".repeat(3000) + "\n\n" + "a".repeat(3000));
+  assert.equal(contextBlock(read).long, true);
 });

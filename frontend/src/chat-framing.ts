@@ -1,4 +1,4 @@
-// The logic of the analyst's framing of a conversation that needs no DOM (the form is chat-framing-view.ts): what a context file may be,
+// The logic of the analyst's framing (the Context text and files) of a conversation that needs no DOM (the form is chat-framing-view.ts): what a context file may be,
 // how a file is described in the list, which files are still "adding…", and the label of the Context chip. Tested with `npm test`.
 
 export interface FramingFile {
@@ -14,8 +14,7 @@ export interface FramingFile {
 }
 
 export interface Framing {
-  question: string;
-  assumptions: string;
+  context: string;
   files: FramingFile[];
 }
 
@@ -24,19 +23,22 @@ export const CONTEXT_MAX_BYTES = 10 * 1024 * 1024;
 export const CONTEXT_MAX_FILES = 10;
 export const PENDING_TIMEOUT_MS = 30000;
 
-// The framing as the trait holds it (it is {} until the provider says anything); anything malformed reads as empty.
+// The framing as the trait holds it (it is {} until the provider says anything); anything malformed reads as empty. An older framing,
+// with a "question" and "assumptions" instead of a "context", reads as its non-empty texts joined by a blank line.
 export function readFraming(raw: unknown): Framing {
   const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const files = Array.isArray(value.files) ? value.files : [];
+  let context = "";
+  if (typeof value.context === "string") context = value.context;
+  else context = [value.question, value.assumptions].filter((t): t is string => typeof t === "string" && t.trim() !== "").join("\n\n");
   return {
-    question: typeof value.question === "string" ? value.question : "",
-    assumptions: typeof value.assumptions === "string" ? value.assumptions : "",
+    context,
     files: files.filter((f): f is FramingFile => !!f && typeof (f as FramingFile).name === "string"),
   };
 }
 
 export function isFramingEmpty(framing: Framing): boolean {
-  return framing.question.trim() === "" && framing.assumptions.trim() === "" && framing.files.length === 0;
+  return framing.context.trim() === "" && framing.files.length === 0;
 }
 
 export function extensionOf(name: string): string {
@@ -123,9 +125,29 @@ export function contextChipLabel(framing: Framing): string {
   return n === 0 ? "Context" : `Context, ${n} ${n === 1 ? "file" : "files"}`;
 }
 
-// What the analyst can type for a framing text is sent when she pauses; the same texts do not go twice
-export function framingChanged(sent: { question: string; assumptions: string } | null, question: string, assumptions: string): boolean {
-  return !sent || sent.question !== question || sent.assumptions !== assumptions;
+// What the analyst types in the Context field is sent when she pauses; the same text does not go twice
+export function framingChanged(sent: string, context: string): boolean {
+  return sent !== context;
+}
+
+export const CONTEXT_CLAMP_LINES = 4;
+export const CONTEXT_CLAMP_CHARS = 300;
+
+export interface ContextBlock {
+  // the context text as written (leading blank lines and trailing space dropped; indentation and line breaks kept)
+  text: string;
+  // the names of the attached files, in the framing's order
+  files: string[];
+  // longer than a few lines: the block is clamped, with a Show more / Show less toggle
+  long: boolean;
+}
+
+// What the read-only "Context" block at the start of the conversation shows; null (no block) when the framing is empty.
+export function contextBlock(framing: Framing): ContextBlock | null {
+  if (isFramingEmpty(framing)) return null;
+  const text = framing.context.replace(/^\s*\n/, "").trimEnd();
+  const long = text.split("\n").length > CONTEXT_CLAMP_LINES || text.length > CONTEXT_CLAMP_CHARS;
+  return { text, files: framing.files.map((f) => f.name), long };
 }
 
 export const ECHO_STALE_MS = 3000;

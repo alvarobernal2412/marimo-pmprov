@@ -5,7 +5,8 @@
 // ever put in with textContent or text nodes, never as markup.
 import { autoGrow, button, div, icon, ICONS, iconButton, renderMarkdown } from "./chat-dom";
 import { chatRequests, sendChatRequest } from "./chat-requests";
-import { contextChipLabel, isFramingEmpty, readFraming } from "./chat-framing";
+import { contextBlock, contextChipLabel, isFramingEmpty, readFraming, type ContextBlock } from "./chat-framing";
+import { cancelFlip, composerPlace, flipDelta, LEAVE_MS, playFlip, type ComposerPlace } from "./chat-composer-flip";
 import { fillPlan, PLAN_STYLES } from "./chat-plan";
 import { askMessage, fillSummary, SUMMARY_STYLES } from "./chat-summary";
 import { createFramingForm, FRAMING_STYLES, type FramingForm } from "./chat-framing-view";
@@ -13,7 +14,7 @@ import { startCellEdits, type CellEdit, type CellEditMarks } from "./cell-edits"
 import { startCellLocks, type CellLocks } from "./cell-locks";
 import { baseSet, cellPhrase, clean, isUnlocked, knownCells, lockAll, settlePending, toggleCell, unlockAll, type PendingLocks } from "./lock-set";
 import {
-  ALL_LOCKED_EXPLANATION, canSend, followBottom, foldItems, foldSummary, itemSignature, lockSummary, mergeLive, modelLabel, newRequestId,
+  ALL_LOCKED_EXPLANATION, canSend, followBottom, foldItems, foldSummary, hasConversation, itemSignature, lockSummary, mergeLive, modelLabel, newRequestId,
   CHAT_WIDTH_DEFAULT, clampChatWidth, pendingIndicator, pickRoomTarget, shouldStartOpen, statusLabel, stepMark, storageKey,
   type ChatConfig, type ChatItem, type ChatLive, type Entry, type StepGroup,
 } from "./chat-items";
@@ -65,14 +66,25 @@ svg { display: block; flex: 0 0 auto; }
 .text-btn.primary { background: var(--accent); color: var(--accent-fg); }
 .text-btn.danger { color: var(--danger); }
 .text-btn:disabled { opacity: 0.45; cursor: default; }
-.main { position: relative; flex: 1 1 auto; min-height: 0; }
-.list { height: 100%; box-sizing: border-box; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 16px; }
+.main { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.list { flex: 1 1 0; min-height: 0; box-sizing: border-box; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 16px; }
 .empty { position: absolute; inset: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 8px;
   padding: 16px; overflow-y: auto; text-align: center; }
 .empty > :first-child { margin-top: auto; }
 .empty > :last-child { margin-bottom: auto; }
 .empty-title { font-size: 16px; font-weight: 600; }
 .empty-note { font-size: 13px; color: var(--muted); }
+.context-block { padding: 8px 12px; border-radius: 12px; background: var(--surface); }
+.context-label { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.context-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.context-text.clamped { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.context-files { margin-top: 4px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.context-toggle { display: block; margin-top: 4px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
+.context-toggle:hover { color: var(--fg); text-decoration: underline; }
+.empty.leaving { pointer-events: none; }
+.main.beside { overflow-y: auto; }
+.main.beside .list { flex: 0 0 auto; overflow: visible; }
+.main.beside .empty { position: static; flex: 0 0 auto; overflow: visible; }
 .msg { min-width: 0; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; max-width: 85%; }
 .bubble { background: var(--surface); border-radius: 16px 16px 4px 16px; padding: 8px 12px; white-space: pre-wrap; }
@@ -182,6 +194,8 @@ let draft = "";
 // group id, so new steps do not close them) and steps whose raw call and result are shown
 const openGroups = new Set<string>();
 const openDetails = new Set<string>();
+// whether the Context block at the start of the conversation is shown in full (module level, so an ownership move keeps it)
+let contextExpanded = false;
 
 function readStored(key: string): string | null {
   try {
@@ -288,13 +302,13 @@ function createDrawer(mount: Mount): Drawer {
     sendChatRequest(model, { id: newRequestId(), kind, ...extra }); // one at a time: chat_request is a single slot
   }
 
-  // ---- the framing: the same form in the empty chat and in the Context chip's popover ----
+  // ---- the framing (the Context text and files): the same form in the empty chat and in the Context chip's popover ----
   const framingForms: FramingForm[] = [];
   function makeFramingForm(): FramingForm {
     const form = createFramingForm({
       framing: framingNow,
       busy: () => !canSend(status()),
-      sendFraming: (question, assumptions) => request("framing", { question, assumptions }),
+      sendFraming: (context) => request("framing", { context }),
       addFile: (name, data) => request("context_add", { name, data }),
       removeFile: (name) => request("context_remove", { name }),
     });
@@ -338,18 +352,23 @@ function createDrawer(mount: Mount): Drawer {
   // ---- the list and its empty state ----
   const main = div("main");
   const list = div("list");
+  // the read-only Context block: always the list's first child (hidden when there is nothing to show), so entries are at index + 1
+  const contextEl = div("context-block", "section");
+  contextEl.setAttribute("aria-label", "Context of this conversation");
+  contextEl.hidden = true;
+  list.appendChild(contextEl);
   const empty = div("empty");
   const emptyTitle = div("empty-title");
   emptyTitle.textContent = "How can I help with your analysis?";
   const emptyNote = div("empty-note");
-  const startCard = div("start-card", "section");
-  startCard.setAttribute("aria-label", "Before you start");
-  const startTitle = div("start-title");
-  startTitle.textContent = "Before you start";
-  const startNote = div("start-note");
-  startNote.textContent = "Optional. Say what you want to find out and give the agent background to read.";
+  // The empty chat's card: the composer first (moved in from the dock, see placeComposer), then the optional Context
+  const startCard = div("ask-card", "section");
+  startCard.setAttribute("aria-label", "Ask the agent for help");
+  const startTitle = div("ask-title", "h2");
+  startTitle.textContent = "Ask the agent for help";
+  const composerSlot = div("composer-slot");
   const startForm = makeFramingForm();
-  startCard.append(startTitle, startNote, startForm.node);
+  startCard.append(startTitle, composerSlot, startForm.node);
   empty.append(emptyTitle, emptyNote, startCard);
   main.append(list, empty);
 
@@ -413,12 +432,12 @@ function createDrawer(mount: Mount): Drawer {
   contextChip.addEventListener("click", () => togglePopover("context"));
   const contextPop = div("pop pop-context");
   contextPop.setAttribute("role", "dialog");
-  contextPop.setAttribute("aria-label", "Context");
+  contextPop.setAttribute("aria-label", "Edit context");
   const popForm = makeFramingForm();
   contextPop.appendChild(popForm.node);
   contextWrap.append(contextChip, contextPop);
   chips.append(planChip, modelWrap, lockWrap, contextWrap);
-  dock.append(composer, chips);
+  dock.append(composer, chips); // the composer waits in the card while the conversation is empty (placeComposer)
   panel.append(head, main, banner, dock);
 
   // ---- popovers: one open at a time; a click elsewhere or Escape closes it ----
@@ -818,11 +837,138 @@ function createDrawer(mount: Mount): Drawer {
 
   // Before the first message the framing is a card in the empty chat; after it, the Context chip under the composer
   let chatEmpty = true;
-  function renderFraming(): void {
+  let ready = false; // set after the first render: nothing is animated while the drawer is being built
+  let composerAt: ComposerPlace = "dock";
+  const reducedMotion = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // The one composer (the real textarea and send button) is a child of the card in an empty conversation and of the dock otherwise. When
+  // it moves while the drawer shows, it is animated (FLIP: transform only); typed text, selection and focus stay with it.
+  // `before` is the composer's box as the analyst saw it, taken before anything of this render pass changed. The move itself is made at
+  // the end of the pass, but where the composer ended up is measured only in the next animation frame, before the paint: by then every
+  // change of the pass (the chips, the Context block, the lock summary, the status) has settled, so the first frame is exactly `before`.
+  let flipRun = 0;
+  function placeComposer(before: DOMRect | null): void {
+    const want = composerPlace(chatEmpty, isReviewer());
+    if (want === composerAt) return;
+    const active = shadow.activeElement as HTMLElement | null;
+    const focused = active && composer.contains(active) ? active : null;
+    const selection: [number, number] | null = focused === input ? [input.selectionStart, input.selectionEnd] : null;
+    const scroll = input.scrollTop;
+    if (want === "dock") {
+      composerSlot.style.minHeight = `${composer.offsetHeight}px`; // the card keeps its shape while it fades
+      dock.prepend(composer);
+    } else {
+      composerSlot.style.minHeight = "";
+      composerSlot.appendChild(composer);
+    }
+    composerAt = want;
+    if (focused) {
+      focused.focus({ preventScroll: true }); // moving a node drops its focus
+      if (selection) input.setSelectionRange(selection[0], selection[1]);
+    }
+    input.scrollTop = scroll;
+    autoGrow(input, INPUT_MAX_PX);
+    if (!before || !ready || reducedMotion()) return;
+    const run = ++flipRun;
+    requestAnimationFrame(() => {
+      if (run !== flipRun || !composer.isConnected) return;
+      autoGrow(input, INPUT_MAX_PX); // the width changed with the move: the height is settled before it is measured
+      const delta = flipDelta(before, composer.getBoundingClientRect());
+      if (delta) playFlip(composer, delta);
+    });
+  }
+
+  // The empty chat fades away (opacity only, a Web Animation, so that it never depends on a style flush between two changes) once the
+  // first message is in; with reduced motion it just goes
+  let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let leaveAnimation: Animation | null = null;
+  // The provider's notices and the "since you left" card are items of the list but not the conversation: with the card (or, for a reviewer,
+  // the Context block) still to show, they flow one after the other in one scroll area (the main element) instead of lying over each
+  // other, with no scrollbar of their own. Left as it is while the card fades.
+  function syncBeside(): void {
+    if (leaveAnimation) return;
+    const beside = chatEmpty && !empty.hidden && (nodes.size > 0 || !contextEl.hidden);
+    if (beside === main.classList.contains("beside")) return;
+    main.classList.toggle("beside", beside);
+    if (!beside && stick) list.scrollTop = list.scrollHeight; // the list is the scroller again: it follows the bottom as before
+  }
+  function stopLeaving(): void {
+    if (leaveTimer) clearTimeout(leaveTimer);
+    leaveTimer = null;
+    leaveAnimation?.cancel();
+    leaveAnimation = null;
+    empty.classList.remove("leaving");
+  }
+  function showEmpty(show: boolean): void {
+    if (show) {
+      stopLeaving();
+      empty.hidden = false;
+      return;
+    }
+    if (empty.hidden || leaveTimer) return;
+    if (!ready || reducedMotion() || !empty.isConnected || empty.offsetParent === null || typeof empty.animate !== "function") {
+      empty.hidden = true;
+      return;
+    }
+    const finish = (): void => {
+      stopLeaving();
+      empty.hidden = true;
+      syncBeside();
+    };
+    empty.classList.add("leaving");
+    leaveAnimation = empty.animate([{ opacity: 1 }, { opacity: 0 }], { duration: LEAVE_MS, easing: "ease-out", fill: "forwards" });
+    leaveAnimation.onfinish = finish;
+    leaveTimer = setTimeout(finish, LEAVE_MS + 80); // in case the animation never finishes (the tab is in the background)
+  }
+
+  // The Context block above the first message: the current framing, read-only, whatever the mode; none while the chat is empty (the
+  // card shows it then) or when the framing is empty. Rebuilt only when what it shows changes.
+  let contextKey = "";
+  function renderContextBlock(framing = framingNow()): void {
+    // shown whenever there is something to show and the card (which holds the editable context) is not
+    const block: ContextBlock | null = composerPlace(chatEmpty, isReviewer()) === "card" ? null : contextBlock(framing);
+    const key = JSON.stringify([block, block?.long ? contextExpanded : null]);
+    if (key === contextKey) return;
+    contextKey = key;
+    contextEl.hidden = block === null;
+    syncBeside();
+    contextEl.textContent = "";
+    if (!block) return;
+    const label = div("context-label");
+    label.textContent = "Context";
+    contextEl.appendChild(label);
+    if (block.text) {
+      const text = div("context-text");
+      text.textContent = block.text;
+      text.classList.toggle("clamped", block.long && !contextExpanded);
+      contextEl.appendChild(text);
+    }
+    if (block.files.length > 0) {
+      const files = div("context-files");
+      files.textContent = `${block.files.length === 1 ? "File" : "Files"}: ${block.files.join(", ")}`;
+      contextEl.appendChild(files);
+    }
+    if (block.long) {
+      const toggle = button(contextExpanded ? "Show less" : "Show more", "context-toggle", () => {
+        contextExpanded = !contextExpanded;
+        renderContextBlock();
+        contextEl.querySelector<HTMLElement>(".context-toggle")?.focus(); // the button was rebuilt: the keyboard stays on it
+      });
+      toggle.setAttribute("aria-expanded", String(contextExpanded));
+      contextEl.appendChild(toggle);
+    }
+    if (stick) list.scrollTop = list.scrollHeight;
+  }
+
+  // `seenBox`: where the composer was on screen before the update that moves it began (the list render takes it before it touches the list)
+  function renderFraming(seenBox: DOMRect | null = null): void {
     const reviewer = isReviewer();
     const framing = framingNow();
     const busy = !canSend(status());
+    const before = ready && composerPlace(chatEmpty, reviewer) !== composerAt ? seenBox : null;
+    renderContextBlock(framing);
     startCard.hidden = reviewer;
+    emptyTitle.hidden = !reviewer; // the card's own heading is the title when the card shows
     contextWrap.hidden = reviewer || chatEmpty;
     if (contextWrap.hidden && popover === "context") {
       popover = null;
@@ -832,11 +978,15 @@ function createDrawer(mount: Mount): Drawer {
     newConversation.hidden = reviewer || (chatEmpty && isFramingEmpty(framing));
     newConversation.disabled = busy;
     for (const form of framingForms) form.refresh();
+    placeComposer(before); // last: the dock is final when the composer joins it
   }
 
   function renderList(): void {
     const merged = mergeLive((model.get("chat_items") as ChatItem[] | undefined) ?? [], model.get("chat_live") as ChatLive | undefined)
       .filter((item) => !(item.live && !item.text)); // a reply with no text yet shows as the dots
+    // When this render ends or starts the conversation the composer moves; where it is on screen now is taken before the list is touched
+    // (new items above the card push it down, and that is not where the move starts from)
+    const seenBox = ready && chatEmpty === hasConversation(merged) ? composer.getBoundingClientRect() : null;
     const entries = foldItems(merged);
     const pending = pendingIndicator(entries, status());
     const last = entries[entries.length - 1];
@@ -870,7 +1020,7 @@ function createDrawer(mount: Mount): Drawer {
         const node = entry.node;
         refill(node, () => fill(node));
       }
-      const at = list.children[index];
+      const at = list.children[index + 1]; // the Context block is the first child
       if (at !== entry.node) list.insertBefore(entry.node, at ?? null);
     });
     for (const [key, entry] of nodes) {
@@ -878,11 +1028,17 @@ function createDrawer(mount: Mount): Drawer {
       entry.node.remove();
       nodes.delete(key);
     }
-    empty.hidden = wanted.length > 0;
-    if (chatEmpty !== (wanted.length === 0)) {
-      chatEmpty = wanted.length === 0;
-      renderFraming();
+    const nowEmpty = !hasConversation(merged); // notices and the summary card are not the conversation
+    const changed = chatEmpty !== nowEmpty;
+    if (nowEmpty) showEmpty(true);
+    // the card stays (fading) while the composer leaves it, so that it is measured where it was
+    if (changed) {
+      chatEmpty = nowEmpty;
+      if (nowEmpty) contextExpanded = false; // a new conversation shows its Context block collapsed again
+      renderFraming(seenBox);
     }
+    if (!nowEmpty) showEmpty(false);
+    syncBeside();
     if (stick) list.scrollTop = list.scrollHeight;
   }
 
@@ -1034,18 +1190,22 @@ function createDrawer(mount: Mount): Drawer {
   renderStatus();
   document.body.appendChild(host);
   show();
+  ready = true;
 
   return {
     mount,
     items: renderList,
     status: renderStatus,
     edits: () => marks.refresh(),
-    framing: renderFraming,
+    framing: () => renderFraming(),
     config: () => {
       renderHeader();
       renderStatus();
     },
     destroy() {
+      stopLeaving(); // the fade, its timer, a move still to be measured and the one running all end with the drawer
+      flipRun += 1;
+      cancelFlip(composer);
       roomRun += 1;
       restoreRoom();
       themeObserver.disconnect();
