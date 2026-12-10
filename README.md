@@ -238,6 +238,26 @@ the normal case, never overwrites a tab the browser already has, and never reloa
 Charts recorded before this existed carry no builder state and are not restored (a reviewer still sees them). The state is marimo's
 own config, so a marimo upgrade that changes its storage format makes the restore a no-op rather than an error.
 
+## Hosting the panel
+
+A host that already names the page's tables and charts can pass those names in instead of letting the panel work them out:
+
+```python
+panel = ProvenancePanel(source=PmprovAdapter(rt), mode="analyst", host_names=True)
+panel.set_artifact_map([
+    {"name": "orders", "label": "orders", "kind": "table", "cell": "cell_3",
+     "objectId": "obj-1", "chartIndex": None, "artifactId": "a1"},
+    {"name": "orders-chart#1a2b3c4d", "label": "orders-chart#1a2b3c4d", "kind": "chart", "cell": "cell_3",
+     "objectId": "obj-1", "chartIndex": 0, "artifactId": "a2"},
+])
+panel.set_snapshot_provider(provider)  # optional: answers "what does this anchor look like?"
+```
+
+`name` is the key: the plain name for a written or assigned name, `<name>#<8 hex>` for a name that drifts (the sidebar shows the part
+before the `#`). `objectId` and `chartIndex` may be `None`. With `host_names=True` the recorded Visualize tabs are restored per table
+without a reload, and picking a named anchor asks `provider` for its picture. Per-table charts need moprov's patched marimo; in stock
+marimo the tables of a cell share their charts as before. Without a map the panel behaves as before.
+
 ## Chat drawer
 
 `ProvenancePanel(..., chat=provider)` adds a chat drawer on the right edge of the page (it narrows the notebook rather than covering it)

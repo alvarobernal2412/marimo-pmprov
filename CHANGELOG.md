@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0
+
+### Added
+- **A host can name the tables and charts.** `ProvenancePanel(..., host_names=True)` takes the names of the page's tables and charts from the host (moprov, say) instead of working them out from the cells. The host gives the map with `panel.set_artifact_map(entries)`, one entry per table or chart: `{"name", "label", "kind": "table" or "chart", "cell", "objectId", "chartIndex", "artifactId"}`. The `name` is the key (a name that drifts carries `#<8 hex>`; the sidebar shows the part before the `#`). The frontend tags the named elements, and the new traits `host_names`, `artifact_map` and `charts_by_name` carry it. Without a map the panel behaves as before.
+- **Recorded Visualize tabs come back per table, live.** With `host_names` on, the charts recorded for each table are restored through the patched marimo's table channel without reloading the page, with capped retries. Chart capture reads marimo's saved tabs by a per-table key (the object id, else the cell id). `PmprovAdapter.chart_tabs_by_table()` and `display.written_name(object_id)` support it. Per-table charts need moprov's patched marimo; in stock marimo the tables of a cell still share their charts, and the localStorage write and one reload work as before.
+- **Pictures on pick.** Picking a host-named anchor asks the kernel for its picture: `ProvenancePanel.set_snapshot_provider(provider)` sets who answers (the `snapshot_request` and `snapshot_reply` traits carry the question and the answer).
+
 ## 0.19.0
 
 ### Added
