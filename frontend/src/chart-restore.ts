@@ -12,6 +12,8 @@
 // - marimo shows an aggregation it has not saved (Y is "Mean") and loads a tab without one as "None". The recorded tabs have it,
 //   and `keepAggregations` writes it into the saved ones while the page is open, so the next start finds it and loads nothing twice.
 
+import { storageKeyOf } from "./live-restore";
+
 export interface BuilderTab {
   tabName: string;
   chartType: string;
@@ -59,15 +61,39 @@ export function cellIdOf(node: Node | null): string | null {
   return null;
 }
 
-/** marimo's own saved tabs for the cell of `host` (its table), or null when there are none or the page does not look as expected. */
-export function readBuilderState(host: HTMLElement): BuilderState | null {
+/** The `object-id` of the `marimo-ui-element` around `node` (the table's own id), also from inside shadow roots; null when there is none. */
+export function objectIdOf(node: Node | null): string | null {
+  let current: Node | null = node;
+  while (current) {
+    if (current instanceof Element && current.tagName.toLowerCase() === "marimo-ui-element") return current.getAttribute("object-id");
+    current = current.parentNode ?? (current instanceof ShadowRoot ? current.host : null);
+  }
+  return null;
+}
+
+/** marimo's saved tabs in this browser for the notebook, by key (a cell id, or a table's object id with the patched marimo). */
+export function savedTabsMap(): Map<string, BuilderTab[]> {
+  const map = new Map<string, BuilderTab[]>();
   try {
     const filename = notebookFilename();
-    const cellId = cellIdOf(host);
-    if (!filename || !cellId) return null;
-    const entries = JSON.parse(window.localStorage.getItem(marimoChartsKey(filename)) ?? "[]");
-    const tabs = Array.isArray(entries) ? entries.find((entry) => Array.isArray(entry) && entry[0] === cellId)?.[1] : undefined;
-    return Array.isArray(tabs) && tabs.length ? { cellId, tabs } : null;
+    if (!filename) return map;
+    for (const [key, tabs] of savedEntries(window.localStorage.getItem(marimoChartsKey(filename)))) map.set(key, tabs);
+  } catch {
+    // unreadable storage counts as none
+  }
+  return map;
+}
+
+/**
+ * marimo's own saved tabs for the table of `host`, or null when there are none or the page does not look as expected. They are
+ * found by `storageKeyOf` (the table's own entry, else its cell's), and `cellId` of the result is that key.
+ */
+export function readBuilderState(host: HTMLElement): BuilderState | null {
+  try {
+    const saved = savedTabsMap();
+    const key = storageKeyOf(objectIdOf(host), cellIdOf(host), saved);
+    const tabs = key ? saved.get(key) : undefined;
+    return key && Array.isArray(tabs) && tabs.length ? { cellId: key, tabs } : null;
   } catch {
     return null;
   }

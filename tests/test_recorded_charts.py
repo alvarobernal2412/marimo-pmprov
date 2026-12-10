@@ -76,3 +76,12 @@ def test_chart_tabs_by_table_gives_each_table_its_tabs(adapter):
     adapter.record_chart("t", "cases", {"chart_type": "Bar", "x": "a", "y": "b"}, png=_png((2, 2, 2)), builder={"cellId": "c1", "tabs": [tab("Bar Chart 2")]})
     tabs = adapter.chart_tabs_by_table()
     assert set(tabs) == {"events", "cases"} and all("table" not in t for ts in tabs.values() for t in ts)
+
+
+def test_tabs_put_back_by_live_restore_record_no_new_step(adapter):
+    bar = {"tabName": "Bar Chart", "chartType": "bar", "config": {}}
+    settings = {"chart_type": "Bar", "x": "a"}
+    first = adapter.record_chart("s", "fines", settings, png=_png((1, 1, 1)), builder={"cellId": "Hbol-0", "tabs": [bar]})
+    again = adapter.record_chart("s", "fines", settings, png=_png((1, 1, 1)), builder={"cellId": "Hbol-0", "tabs": [bar]})
+    assert again == first
+    assert len(recorded_charts(adapter, again["stateId"])) == 1

@@ -11,6 +11,7 @@ import { armSidebarResize } from "./sidebar-resize";
 import { armChartCapture } from "./chart-capture";
 import { armChartRestore } from "./chart-restore";
 import { armHostTags } from "./host-tags";
+import { armLiveRestore } from "./live-restore";
 import { armChatDrawer } from "./chat-drawer";
 import { armTableControl } from "./table-control";
 
@@ -257,7 +258,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   // or has them under the ids of other cells), which is then kept in step with what is recorded
   const restoring = el as HTMLElement & { _pwStopRestore?: () => void };
   restoring._pwStopRestore?.();
-  restoring._pwStopRestore = armChartRestore(model, root);
+  // With a host map the recorded charts go back live, per table (live-restore.ts), and nothing is written to storage or reloaded.
+  restoring._pwStopRestore = model.get("host_names") ? armLiveRestore(model, window as never, root) : armChartRestore(model, root);
   // A host that names the notebook's tables and charts (host_names) has them tagged on the page like show_table's.
   const hosting = el as HTMLElement & { _pwStopHost?: () => void };
   hosting._pwStopHost?.();
