@@ -42,8 +42,33 @@ export function locate(doc: ParentNode, entry: HostEntry): Element | null {
   if (entry.kind !== "chart" || entry.chartIndex == null) return null;
   const output = doc.querySelector(`[id="output-${quoted(entry.cell)}"]`);
   if (!output) return null;
-  const charts = [...output.querySelectorAll("marimo-vega, marimo-plotly")].filter((el) => !el.closest("marimo-ui-element"));
-  return charts[entry.chartIndex] ?? null;
+  return plainCharts(output)[entry.chartIndex] ?? null;
+}
+
+const CHART_CANDIDATES = "marimo-vega, marimo-plotly, marimo-mime-renderer, iframe, .vega-embed";
+
+function keptChart(el: Element, output: Element): boolean {
+  if (el.closest("marimo-ui-element")) return false;
+  const tag = el.tagName.toLowerCase();
+  if (tag === "marimo-mime-renderer") return /vegalite|plotly/.test(el.getAttribute("data-mime") ?? "");
+  if (tag === "iframe") return (el.getAttribute("srcdoc") ?? "").includes("plotly");
+  if (el.classList.contains("vega-embed") && tag !== "marimo-vega") {
+    // no double count: a vega-embed inside another chart element is that chart
+    for (let up = el.parentElement; up && up !== output; up = up.parentElement) {
+      const t = up.tagName.toLowerCase();
+      if (t === "marimo-vega" || t === "marimo-mime-renderer" || (up.matches(CHART_CANDIDATES) && keptChart(up, output))) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The plain charts of a cell output, in page order: marimo-vega, marimo-plotly, a marimo-mime-renderer showing vega-lite or plotly,
+ * an iframe whose srcdoc holds plotly, and a bare .vega-embed. Outside any marimo-ui-element.
+ * Keep identical to moprov's `_CHART` / `_page_charts` (moprov/env/artifacts.py): both sides count the same way.
+ */
+export function plainCharts(output: Element): Element[] {
+  return [...output.querySelectorAll(CHART_CANDIDATES)].filter((el) => keptChart(el, output));
 }
 
 const ATTRS = ["data-pw-artifact-id", "data-pw-artifact-name", "data-pw-granularity", "data-pw-host"];

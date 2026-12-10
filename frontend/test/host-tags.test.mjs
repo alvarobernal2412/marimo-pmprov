@@ -11,7 +11,7 @@ const bundled = await build({
   write: false,
   logLevel: "silent",
 });
-const { applyHostTags, labelOf, locate, parseHostMap } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
+const { applyHostTags, labelOf, locate, parseHostMap, plainCharts } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
 
 class El {
   constructor(tag, attrs = {}, parent = null) {
@@ -20,6 +20,7 @@ class El {
     this.children = [];
     this.parent = parent;
   }
+  get parentElement() { return this.parent && this.parent.tagName !== "ROOT" ? this.parent : null; }
   getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
   setAttribute(n, v) { this.attrs[n] = String(v); }
   removeAttribute(n) { delete this.attrs[n]; }
@@ -97,6 +98,39 @@ test("a chart inside a marimo-ui-element is not counted by position", () => {
   const found = locate(doc, entry({ name: "c", kind: "chart", chartIndex: 0 }));
   assert.equal(found.parent.getAttribute("id"), "output-Hbol");
   assert.equal(locate(doc, entry({ name: "c", kind: "chart", chartIndex: 1 })), null);
+});
+
+const chartsOf = (html) => plainCharts(page(`<div id="output-Hbol">${html}</div>`).children[0]);
+
+test("an hstack of an Altair and a Plotly chart counts the mime renderer first, then the plotly", () => {
+  const doc = page(`<div id="output-Hbol"><marimo-mime-renderer data-mime="application/vnd.vegalite.v5+json"></marimo-mime-renderer><marimo-plotly></marimo-plotly></div>`);
+  assert.equal(locate(doc, entry({ name: "a", kind: "chart", chartIndex: 0 })).tagName, "MARIMO-MIME-RENDERER");
+  assert.equal(locate(doc, entry({ name: "b", kind: "chart", chartIndex: 1 })).tagName, "MARIMO-PLOTLY");
+});
+
+test("a bare vega-embed output is chart 0", () => {
+  const doc = page(`<div id="output-Hbol"><div class="vega-embed"></div></div>`);
+  assert.equal(locate(doc, entry({ name: "a", kind: "chart", chartIndex: 0 })).tagName, "DIV");
+});
+
+test("an iframe counts only when its srcdoc holds plotly", () => {
+  const found = chartsOf(`<iframe srcdoc="<div class=plotly-graph-div>"></iframe><iframe srcdoc="<p>hello</p>"></iframe>`);
+  assert.equal(found.length, 1);
+  assert.match(found[0].getAttribute("srcdoc"), /plotly/);
+});
+
+test("a mime renderer that is not vega-lite or plotly is not a chart", () => {
+  assert.equal(chartsOf(`<marimo-mime-renderer data-mime="text/markdown"></marimo-mime-renderer>`).length, 0);
+});
+
+test("a chart inside a marimo-ui-element is not a plain chart", () => {
+  assert.equal(chartsOf(`<marimo-ui-element object-id="Hbol-0"><div class="vega-embed"></div><marimo-plotly></marimo-plotly></marimo-ui-element>`).length, 0);
+});
+
+test("a vega-embed inside a marimo-vega is counted once", () => {
+  const found = chartsOf(`<marimo-vega><div class="vega-embed"></div></marimo-vega>`);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].tagName, "MARIMO-VEGA");
 });
 
 test("a show_table wrapper keeps its own tag", () => {
