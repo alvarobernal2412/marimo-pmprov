@@ -1,6 +1,7 @@
 import marimo as mo
+import pandas as pd
 
-from provenance_widget.display import show_chart, show_table
+from provenance_widget.display import show_chart, show_table, written_name
 
 
 def test_show_table_wraps_table_with_artifact_data_attributes():
@@ -148,3 +149,9 @@ def test_chart_snapshot_is_a_hidden_element_that_names_the_chart_it_pictures():
     assert json.loads(htmllib.unescape(raw))["kind"] == "image"
 
     assert "data-pw-snapshot" not in chart_snapshot(object(), artifact_id="s1").text  # nothing to picture: nothing to find
+
+
+def test_show_table_remembers_its_written_name():
+    table = mo.ui.table(pd.DataFrame({"a": [1]}))
+    show_table(table, "s1", "log.events")
+    assert written_name(table._id) == "log.events"

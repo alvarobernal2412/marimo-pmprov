@@ -109,6 +109,33 @@ class ProvenanceWidget(anywidget.AnyWidget):
     # "unavailable" | "result", "detail"?}), one at a time.
     table_requests = traitlets.List([]).tag(sync=True)
     table_reply = traitlets.Dict({}).tag(sync=True)
+    # A host that names every table and chart of the notebook (ProvenancePanel(host_names=True)) hands the names over instead of the
+    # page working them out from the browser: artifact_map is [{"name" (the key), "label", "kind": "table" | "chart", "cell",
+    # "objectId", "chartIndex", "artifactId"}]; charts_by_name is key -> the recorded chart tabs of that table, for live charts.
+    # snapshot_request ({"id", "name"}, page -> kernel) asks for the picture or text of a named artifact, which the host's provider
+    # answers in snapshot_reply ({"id", "snapshot": dict | None}).
+    host_names = traitlets.Bool(False).tag(sync=True)
+    artifact_map = traitlets.List([]).tag(sync=True)
+    charts_by_name = traitlets.Dict({}).tag(sync=True)
+    snapshot_request = traitlets.Dict({}).tag(sync=True)
+    snapshot_reply = traitlets.Dict({}).tag(sync=True)
+
+
+def _clean_artifact_entry(entry) -> dict | None:
+    """One artifact_map entry in its fixed shape, or None when it is malformed."""
+    if not isinstance(entry, dict):
+        return None
+    name, label, kind, cell = (entry.get(k) for k in ("name", "label", "kind", "cell"))
+    object_id, index, artifact_id = entry.get("objectId"), entry.get("chartIndex"), entry.get("artifactId")
+    if not (isinstance(name, str) and name and isinstance(label, str) and kind in ("table", "chart")):
+        return None
+    if not (isinstance(cell, str) and isinstance(artifact_id, str)):
+        return None
+    if object_id is not None and not isinstance(object_id, str):
+        return None
+    if index is not None and (not isinstance(index, int) or isinstance(index, bool)):
+        return None
+    return {"name": name, "label": label, "kind": kind, "cell": cell, "objectId": object_id, "chartIndex": index, "artifactId": artifact_id}
 
 
 def _takes(function, name: str) -> bool:
@@ -232,6 +259,7 @@ class ProvenancePanel:
         empty_hint: str = "",
         capture_charts: bool = False,
         chat=None,
+        host_names: bool = False,
     ):
         self._source = source if source is not None else EmptyProvenanceSource()
         if mode == "student":  # the analyst persona's former name
@@ -262,13 +290,15 @@ class ProvenancePanel:
             show_tree=show_tree,
             empty_hint=empty_hint,
             capture_charts=capture_charts,
+            host_names=bool(host_names),
         )
         if capture_charts:
             enable_chart_builder()
         self._handled_charts: set[str] = set()
         # name of a table -> the cell that draws it in this notebook: asked here, while the cell that makes the panel runs
-        self._chart_cells: dict = table_cells() if capture_charts and mode == "analyst" else {}
-        if capture_charts and mode == "analyst":
+        reload_path = capture_charts and mode == "analyst" and not host_names  # a host that names things has no reload to do
+        self._chart_cells: dict = table_cells() if reload_path else {}
+        if reload_path:
             self.widget.chart_layout = chart_layout(self._chart_cells)
             self._hand_charts_to_restore_to_the_page(background=build_in_background)
         self._auto_refresh_stop: threading.Event | None = None
@@ -298,6 +328,10 @@ class ProvenancePanel:
         self.widget.observe(self._on_show_tree_changed, names="show_tree")
         self.widget.observe(self._on_export_requested, names="export_request")
         self.widget.observe(self._on_chart_event, names="chart_event")
+        self._snapshot_provider = None
+        self._snapshot_answered: dict[str, None] = {}
+        self._artifact_keys: set[str] = set()
+        self.widget.observe(self._on_snapshot_request, names="snapshot_request")
         # chat: items and the message being written are changed from the provider's threads, under one lock
         self._chat = chat
         self._chat_lock = threading.RLock()
@@ -581,6 +615,58 @@ class ProvenancePanel:
         restore = self._charts_to_restore()
         if restore is not None and restore != self.widget.chart_restore:
             self.widget.chart_restore = restore
+        self._refresh_charts_by_name()
+
+    # ---- a host that names the notebook's tables and charts (host_names=True) ----
+
+    def set_artifact_map(self, entries: list[dict]) -> None:
+        """The host's names for the tables and charts the notebook shows: each entry {"name" (the key), "label", "kind": "table" |
+        "chart", "cell", "objectId" (or None), "chartIndex" (or None), "artifactId"}. Malformed entries are dropped. Never raises."""
+        try:
+            clean = [e for e in (_clean_artifact_entry(e) for e in entries or []) if e is not None]
+            self._artifact_keys = {e["name"] for e in clean}
+            if clean != self.widget.artifact_map:
+                self.widget.artifact_map = clean
+            self._refresh_charts_by_name()
+        except Exception:
+            _log.exception("could not take the host's artifact map")
+
+    def _refresh_charts_by_name(self) -> None:
+        """charts_by_name: the recorded chart tabs of each named table (host_names only). Never raises."""
+        if not self.widget.host_names:
+            return
+        try:
+            fetch = getattr(self._source, "chart_tabs_by_table", None)
+            tabs = fetch() if callable(fetch) else {}
+            by_name = {k: list(v) for k, v in (tabs or {}).items() if k in self._artifact_keys}
+            if by_name != self.widget.charts_by_name:
+                self.widget.charts_by_name = by_name
+        except Exception:
+            _log.exception("could not read the recorded charts by name")
+
+    def set_snapshot_provider(self, provider) -> None:
+        """`provider(name) -> dict | None` gives the picture or text of the artifact with that key; None removes it."""
+        self._snapshot_provider = provider
+
+    def _on_snapshot_request(self, change: dict) -> None:
+        """The page asks for the snapshot of a named artifact: answered once per id; a failing provider answers None."""
+        request = change.get("new") or {}
+        request_id, name = request.get("id"), request.get("name")
+        if not isinstance(request_id, str) or not request_id or not isinstance(name, str):
+            return
+        if request_id in self._snapshot_answered:
+            return
+        self._snapshot_answered[request_id] = None
+        while len(self._snapshot_answered) > _CHAT_REQUESTS_REMEMBERED:
+            del self._snapshot_answered[next(iter(self._snapshot_answered))]
+        provider, snapshot = self._snapshot_provider, None
+        if provider is not None:
+            try:
+                result = provider(name)
+                snapshot = result if isinstance(result, dict) else None
+            except Exception:
+                _log.exception("the snapshot provider failed")
+        self.widget.snapshot_reply = {"id": request_id, "snapshot": snapshot}
 
     def _on_table_reply(self, change: dict) -> None:
         """The page's answer to a table request: an acknowledgement, "unavailable" (no patched marimo), or marimo's reply. The first
@@ -972,6 +1058,7 @@ class ProvenancePanel:
         restore = self._charts_to_restore()
         if restore is not None and restore != self.widget.chart_restore:
             self.widget.chart_restore = restore
+        self._refresh_charts_by_name()
 
     def _charts_to_restore(self) -> dict | None:
         """What the source says the page should have (None when it cannot say), by the cells of this notebook when the source

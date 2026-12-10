@@ -495,6 +495,15 @@ class PmprovAdapter:
         except Exception:
             return {}
 
+    def chart_tabs_by_table(self) -> dict[str, list[dict]]:
+        """table name -> the chart tabs recorded for it (without the name of the table). Empty on any trouble reading the history."""
+        try:
+            with self._chart_lock:
+                self._read_recorded_charts()
+                return {table: [without_table(t) for t in tabs] for table, tabs in self._chart_tabs.items() if tabs}
+        except Exception:
+            return {}
+
     def _read_recorded_charts(self) -> None:
         """Read once, from the stored steps (oldest first, so later ones win), what the recorded charts left behind. Call it with
         the chart lock held. On trouble reading the history nothing is known, and charts are recorded as new."""

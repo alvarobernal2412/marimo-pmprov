@@ -1,4 +1,5 @@
 from provenance_widget.mock_source import MockProvenanceSource
+MockSource = MockProvenanceSource
 from provenance_widget.interfaces import EmptyProvenanceSource
 from provenance_widget.widget import ProvenancePanel, ProvenanceWidget
 
@@ -798,3 +799,38 @@ def test_after_a_chart_is_recorded_the_page_is_given_the_charts_again(monkeypatc
     panel.widget.chart_event = {**_chart_event(), "builder": BUILDER}
     panel.wait_for_persistence()
     assert panel.widget.chart_restore == {"Hbol": BUILDER["tabs"]}
+
+
+BAR = {"tabName": "Bar Chart", "chartType": "bar", "config": {"x": {"field": "a"}, "y": {"field": "__count__"}}}
+
+
+def test_host_names_turn_the_reload_path_off(monkeypatch):
+    called = []
+    monkeypatch.setattr("provenance_widget.widget.table_cells", lambda: called.append(1) or {})
+    panel = ProvenancePanel(source=MockSource(), mode="analyst", capture_charts=True, host_names=True)
+    assert called == [] and panel.widget.chart_layout == "" and panel.widget.chart_restore == {}
+    assert panel.widget.host_names is True and panel.widget.chart_restore_ready is False
+
+
+def test_artifact_map_carries_only_valid_entries_and_their_charts():
+    source = MockSource()
+    source.chart_tabs_by_table = lambda: {"fines": [BAR], "other": [BAR]}
+    panel = ProvenancePanel(source=source, mode="analyst", capture_charts=True, host_names=True)
+    good = {"name": "fines", "label": "fines", "kind": "table", "cell": "Hbol", "objectId": "Hbol-0", "chartIndex": None, "artifactId": "s1"}
+    panel.set_artifact_map([good, {"name": 3}])
+    assert panel.widget.artifact_map == [good]
+    assert panel.widget.charts_by_name == {"fines": [BAR]}
+
+
+def test_a_snapshot_request_is_answered_by_the_provider():
+    panel = ProvenancePanel(source=MockSource(), mode="analyst", capture_charts=True, host_names=True)
+    panel.set_snapshot_provider(lambda name: {"kind": "text", "text": name})
+    panel.widget.snapshot_request = {"id": "r1", "name": "fines"}
+    assert panel.widget.snapshot_reply == {"id": "r1", "snapshot": {"kind": "text", "text": "fines"}}
+
+
+def test_a_failing_snapshot_provider_answers_none():
+    panel = ProvenancePanel(source=MockSource(), mode="analyst", capture_charts=True, host_names=True)
+    panel.set_snapshot_provider(lambda name: 1 / 0)
+    panel.widget.snapshot_request = {"id": "r2", "name": "x"}
+    assert panel.widget.snapshot_reply == {"id": "r2", "snapshot": None}

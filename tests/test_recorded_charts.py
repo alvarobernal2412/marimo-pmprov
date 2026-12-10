@@ -66,3 +66,13 @@ def test_show_recorded_charts_tags_each_chart_so_it_can_be_anchored_and_jumped_t
 
 def test_show_recorded_charts_says_nothing_when_there_are_no_charts(adapter):
     assert "data-pw-artifact-id" not in show_recorded_charts(adapter, adapter.latest_state_id()).text
+
+
+def test_chart_tabs_by_table_gives_each_table_its_tabs(adapter):
+    def tab(name):
+        return {"tabName": name, "chartType": "bar", "config": {"x": {"field": "a"}, "y": {"field": "__count__"}}}
+
+    adapter.record_chart("t", "events", {"chart_type": "Bar", "x": "a"}, png=_png((1, 1, 1)), builder={"cellId": "c1", "tabs": [tab("Bar Chart")]})
+    adapter.record_chart("t", "cases", {"chart_type": "Bar", "x": "a", "y": "b"}, png=_png((2, 2, 2)), builder={"cellId": "c1", "tabs": [tab("Bar Chart 2")]})
+    tabs = adapter.chart_tabs_by_table()
+    assert set(tabs) == {"events", "cases"} and all("table" not in t for ts in tabs.values() for t in ts)

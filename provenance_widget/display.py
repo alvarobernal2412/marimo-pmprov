@@ -25,7 +25,27 @@ def _wrap(
     )
 
 
+_WRITTEN_NAMES: dict[str, str] = {}  # table `_id` -> the artifact_name show_table was last called with
+_WRITTEN_NAMES_KEPT = 2000
+
+
+def written_name(object_id: str) -> str | None:
+    """The `artifact_name` `show_table` was last called with for the table whose `_id` is `object_id` (None when it never was)."""
+    return _WRITTEN_NAMES.get(object_id)
+
+
+def _remember_written_name(table, artifact_name: str) -> None:
+    object_id = getattr(table, "_id", None)
+    if not isinstance(object_id, str):
+        return
+    _WRITTEN_NAMES.pop(object_id, None)  # re-insert so that the dict stays ordered by recency
+    _WRITTEN_NAMES[object_id] = artifact_name
+    while len(_WRITTEN_NAMES) > _WRITTEN_NAMES_KEPT:
+        del _WRITTEN_NAMES[next(iter(_WRITTEN_NAMES))]
+
+
 def show_table(table: "mo.ui.table", artifact_id: str, artifact_name: str) -> mo.Html:
+    _remember_written_name(table, artifact_name)
     return _wrap(
         table.text, artifact_id, artifact_name, granularity="dataset",
         snapshot=table_snapshot(getattr(table, "data", None)),
