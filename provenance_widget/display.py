@@ -25,23 +25,23 @@ def _wrap(
     )
 
 
-_WRITTEN_NAMES: dict[str, str] = {}  # table `_id` -> the artifact_name show_table was last called with
-_WRITTEN_NAMES_KEPT = 2000
+_WRITTEN_ATTRIBUTE = "_pw_written_name"
 
 
-def written_name(object_id: str) -> str | None:
-    """The `artifact_name` `show_table` was last called with for the table whose `_id` is `object_id` (None when it never was)."""
-    return _WRITTEN_NAMES.get(object_id)
+def written_name(table) -> str | None:
+    """The `artifact_name` `show_table` was last called with for this table element (None when it never was).
+
+    The name lives on the element itself, not under its `_id`: marimo reuses ids (`<cell>-<n>`) on every run, and a table that
+    takes the place of an old one must not inherit its name."""
+    name = getattr(table, _WRITTEN_ATTRIBUTE, None)
+    return name if isinstance(name, str) else None
 
 
 def _remember_written_name(table, artifact_name: str) -> None:
-    object_id = getattr(table, "_id", None)
-    if not isinstance(object_id, str):
-        return
-    _WRITTEN_NAMES.pop(object_id, None)  # re-insert so that the dict stays ordered by recency
-    _WRITTEN_NAMES[object_id] = artifact_name
-    while len(_WRITTEN_NAMES) > _WRITTEN_NAMES_KEPT:
-        del _WRITTEN_NAMES[next(iter(_WRITTEN_NAMES))]
+    try:
+        setattr(table, _WRITTEN_ATTRIBUTE, artifact_name)
+    except Exception:  # noqa: BLE001  an element that takes no attributes simply has no written name
+        pass
 
 
 def show_table(table: "mo.ui.table", artifact_id: str, artifact_name: str) -> mo.Html:

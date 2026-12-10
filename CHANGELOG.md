@@ -11,7 +11,7 @@
   named and the reload-based chart restore is off; without `host_names` the panel behaves as before.
 - **Recorded Visualize tabs come back per table, live.** With `host_names` on, the charts recorded for each table are restored through
   the patched marimo's table channel without reloading the page, with capped retries. Chart capture reads marimo's saved tabs by a
-  per-table key (the object id, else the cell id). `PmprovAdapter.chart_tabs_by_table()` and `display.written_name(object_id)` support
+  per-table key (the object id, else the cell id). `PmprovAdapter.chart_tabs_by_table()` and `display.written_name(table)` support
   it. Per-table charts need moprov's patched marimo; in stock marimo the tables of a cell still share their charts, and without
   `host_names` the localStorage write and one reload work as before.
 - **Pictures on pick.** Picking a host-named anchor asks the kernel for its picture: `ProvenancePanel.set_snapshot_provider(provider)`

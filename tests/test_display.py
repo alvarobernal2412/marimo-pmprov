@@ -165,4 +165,13 @@ def test_chart_snapshot_is_a_hidden_element_that_names_the_chart_it_pictures():
 def test_show_table_remembers_its_written_name():
     table = mo.ui.table(pd.DataFrame({"a": [1]}))
     show_table(table, "s1", "log.events")
-    assert written_name(table._id) == "log.events"
+    assert written_name(table) == "log.events"
+
+
+def test_a_written_name_follows_the_element_not_its_object_id():
+    old = mo.ui.table(pd.DataFrame({"a": [1]}))
+    show_table(old, "s1", "log.events")
+    new = mo.ui.table(pd.DataFrame({"a": [2]}))
+    new._id = old._id  # marimo hands out the same ids again when a cell reruns
+    assert written_name(new) is None
+    assert written_name(old._id) is None  # an id alone names nothing
