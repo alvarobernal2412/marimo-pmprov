@@ -254,9 +254,10 @@ panel.set_snapshot_provider(provider)  # optional: answers "what does this ancho
 ```
 
 `name` is the key: the plain name for a written or assigned name, `<name>#<8 hex>` for a name that drifts (the sidebar shows the part
-before the `#`). `objectId` and `chartIndex` may be `None`. With `host_names=True` the recorded Visualize tabs are restored per table
-without a reload, and picking a named anchor asks `provider` for its picture. Per-table charts need moprov's patched marimo; in stock
-marimo the tables of a cell share their charts as before. Without a map the panel behaves as before.
+before the `#`). `objectId` and `chartIndex` may be `None`. `provider(name) -> dict | None` is called with the artifact's key when a
+named anchor is picked; `None` means no picture. With `host_names=True` the recorded Visualize tabs are restored per table without a
+reload. Per-table charts need moprov's patched marimo; in stock marimo the tables of a cell share their charts as before. With
+`host_names=True` and no map nothing is named and the reload-based chart restore is off; without `host_names` the panel behaves as before.
 
 ## Chat drawer
 
