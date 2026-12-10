@@ -92,6 +92,11 @@ body.pw-picking-active * { cursor: crosshair !important; }
   font-size: 11px;
   font-family: ui-monospace, monospace;
 }
+.pw-artifact-badge--missing {
+  border-style: dashed;
+  color: #64748B;
+  opacity: 0.75;
+}
 
 .pw-columns-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .pw-columns { display: flex; gap: 12px; min-width: 0; position: relative; }

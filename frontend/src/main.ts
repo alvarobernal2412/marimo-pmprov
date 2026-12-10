@@ -11,6 +11,7 @@ import { armSidebarResize } from "./sidebar-resize";
 import { armChartCapture } from "./chart-capture";
 import { armChartRestore } from "./chart-restore";
 import { armHostTags } from "./host-tags";
+import { syncPresentNames } from "./components/artifact-badge";
 import { armLiveRestore } from "./live-restore";
 import { armChatDrawer } from "./chat-drawer";
 import { armTableControl } from "./table-control";
@@ -227,9 +228,17 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   // (e.g. a half-typed annotation), so only re-render when the tree differs.
   let lastTreeSignature = JSON.stringify(model.get("tree"));
 
+  syncPresentNames(model);
   renderTabs();
   renderBody();
 
+  // An anchor whose name is not on the page reads "not found" (only with host_names); redrawn when the page's names change.
+  const onNames = () => {
+    syncPresentNames(model);
+    renderBody();
+  };
+  model.on("change:artifact_map", onNames);
+  model.on("change:host_names", onNames);
   model.on("change:active_tab", () => {
     renderTabs();
     renderBody();
