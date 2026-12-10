@@ -23,7 +23,10 @@ MAX_DRAWN_SANKEY_NODES = 1500
 
 
 def _too_big_to_draw(figure: Any) -> bool:
-    for trace in getattr(figure, "data", None) or ():
+    data = getattr(figure, "data", None)
+    if not isinstance(data, (list, tuple)):  # a Plotly figure's data is a tuple of traces; an Altair chart's is a DataFrame
+        return False
+    for trace in data:
         labels = getattr(getattr(trace, "node", None), "label", None)
         if labels is not None and len(labels) > MAX_DRAWN_SANKEY_NODES:
             return True

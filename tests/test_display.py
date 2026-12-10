@@ -77,6 +77,17 @@ def test_a_figure_too_big_to_draw_gets_no_snapshot_instead_of_a_long_render():
     assert time.time() - started < 1  # it never reached the image renderer
 
 
+def test_snapshot_of_an_altair_chart_does_not_raise():
+    import altair as alt
+    import pandas as pd
+
+    from provenance_widget.element_snapshot import snapshot_of
+
+    chart = alt.Chart(pd.DataFrame({"x": [1, 2], "y": [3, 4]})).mark_point().encode(x="x", y="y")
+    result = snapshot_of(chart)
+    assert result is None or result["kind"] == "image"
+
+
 def test_show_makes_any_element_pickable_with_a_snapshot_of_its_value():
     import html as htmllib
     import json
