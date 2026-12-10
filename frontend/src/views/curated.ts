@@ -1,3 +1,4 @@
+import { labelOf } from "../host-tags";
 import type { AnnotationJson, ArtifactRefJson, ProvenanceTreeJson } from "../types";
 import { GRANULARITY_LABEL } from "../components/artifact-badge";
 import { annotationCard, openOnly } from "../components/annotation-card";
@@ -47,7 +48,7 @@ function renderTargetSelector(model: AnyModel): HTMLElement {
     return target;
   }
 
-  const artifactName = selection.artifactName ? String(selection.artifactName) : artifactId;
+  const artifactName = selection.artifactName ? labelOf(String(selection.artifactName)) : artifactId;
   const granularity = selection.granularity ? String(selection.granularity) : "dataset";
   const detail = selection.detail ? String(selection.detail) : null;
   const granularityLabel = GRANULARITY_LABEL[granularity] ?? granularity;

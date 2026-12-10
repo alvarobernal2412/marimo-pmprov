@@ -1,3 +1,4 @@
+import { labelOf } from "../host-tags";
 import type { ArtifactRefJson } from "../types";
 import { shownDetail } from "../traces";
 
@@ -14,8 +15,8 @@ export function artifactBadge(ref: ArtifactRefJson): HTMLElement {
   el.className = "pw-artifact-badge";
   const label = GRANULARITY_LABEL[ref.granularity] ?? ref.granularity;
   el.textContent = ref.detail
-    ? `${ref.artifactName} · ${label}: ${shownDetail(ref.granularity, ref.detail)}`
-    : `${ref.artifactName} · ${label}`;
+    ? `${labelOf(ref.artifactName)} · ${label}: ${shownDetail(ref.granularity, ref.detail)}`
+    : `${labelOf(ref.artifactName)} · ${label}`;
   if (ref.detail && ref.granularity === "trace") el.title = ref.detail; // the whole name of a trace shown shortened
   el.dataset.artifactId = ref.artifactId;
   return el;

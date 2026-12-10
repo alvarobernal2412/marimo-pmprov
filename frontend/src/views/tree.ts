@@ -1,3 +1,4 @@
+import { labelOf } from "../host-tags";
 import type { ProvenanceNodeJson, ProvenanceTreeJson } from "../types";
 import { compactNodeCard, nodeCard } from "../components/node-card";
 import { renderInspect } from "./inspect";
@@ -211,7 +212,7 @@ export function renderTree(container: HTMLElement, model: AnyModel): void {
       const chip = document.createElement("button");
       chip.className =
         activeArtifact === artifact.id ? "pw-filter-chip pw-filter-chip-active" : "pw-filter-chip";
-      chip.textContent = artifact.name;
+      chip.textContent = labelOf(artifact.name);
       chip.addEventListener("click", () => {
         activeArtifact = activeArtifact === artifact.id ? null : artifact.id;
         renderArtifactFilters();

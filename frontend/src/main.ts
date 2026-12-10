@@ -10,6 +10,7 @@ import { sendAgainWhenBackOnline } from "./reconnect";
 import { armSidebarResize } from "./sidebar-resize";
 import { armChartCapture } from "./chart-capture";
 import { armChartRestore } from "./chart-restore";
+import { armHostTags } from "./host-tags";
 import { armChatDrawer } from "./chat-drawer";
 import { armTableControl } from "./table-control";
 
@@ -257,6 +258,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   const restoring = el as HTMLElement & { _pwStopRestore?: () => void };
   restoring._pwStopRestore?.();
   restoring._pwStopRestore = armChartRestore(model, root);
+  // A host that names the notebook's tables and charts (host_names) has them tagged on the page like show_table's.
+  const hosting = el as HTMLElement & { _pwStopHost?: () => void };
+  hosting._pwStopHost?.();
+  hosting._pwStopHost = armHostTags(model, document, root);
   // The chat drawer sits on the page's right edge, outside this panel; the visible mount owns it (see chat-drawer.ts).
   const chatting = el as HTMLElement & { _pwStopChat?: () => void };
   chatting._pwStopChat?.();
