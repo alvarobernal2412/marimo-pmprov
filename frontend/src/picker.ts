@@ -10,6 +10,8 @@ interface AnyModel {
   get(key: string): unknown;
   set(key: string, value: unknown): void;
   save_changes(): void;
+  on?(event: string, callback: () => void): void;
+  off?(event: string, callback: () => void): void;
 }
 
 interface PickedSelection {
@@ -82,6 +84,47 @@ export function pickedAs(
     artifactName: element.dataset.pwArtifactName ?? "",
     snapshot: readSnapshot(element, page),
   };
+}
+
+let requests = 0;
+
+/**
+ * Asks the kernel for the picture or text of a name the host gave (`snapshot_request`, answered in `snapshot_reply` by the host's
+ * provider). Resolves with the answer to this request, or null when there is none in `timeoutMs` (or the host has nothing).
+ */
+export function askSnapshot(model: AnyModel, name: string, timeoutMs = 8000): Promise<Record<string, unknown> | null> {
+  const id = `${Date.now().toString(36)}-${++requests}`;
+  return new Promise((resolve) => {
+    const finish = (value: Record<string, unknown> | null) => {
+      clearTimeout(timer);
+      model.off?.("change:snapshot_reply", listener);
+      resolve(value);
+    };
+    const listener = () => {
+      const reply = model.get("snapshot_reply") as { id?: string; snapshot?: Record<string, unknown> | null } | undefined;
+      if (reply && reply.id === id) finish(reply.snapshot ?? null);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    model.on?.("change:snapshot_reply", listener);
+    model.set("snapshot_request", { id, name });
+    model.save_changes();
+  });
+}
+
+/**
+ * A pick of an element the host named (`data-pw-host`) that has no picture of its own: asks the kernel for it and, when it comes,
+ * calls `filled` with the pick and the picture. The pick itself is made at once; nothing waits for this.
+ */
+export async function pictureForPick(
+  model: AnyModel,
+  element: HTMLElement,
+  picked: PickedSelection,
+  filled: (picked: PickedSelection, snapshot: Record<string, unknown>) => void,
+  timeoutMs?: number,
+): Promise<void> {
+  if (!element.dataset.pwHost || element.dataset.pwSnapshot) return;
+  const snapshot = await askSnapshot(model, element.dataset.pwArtifactName ?? "", timeoutMs);
+  if (snapshot) filled(picked, snapshot);
 }
 
 export function findTaggedAncestor(el: EventTarget | null): HTMLElement | null {
@@ -243,6 +286,7 @@ export function armPicker(
   model: AnyModel,
   onPicked: (selection: PickedSelection) => void,
   onCancel?: () => void,
+  onPicture?: (picked: PickedSelection, snapshot: Record<string, unknown>) => void,
 ): void {
   let lastHovered: HTMLElement | null = null;
   const preview = mapPreview();
@@ -277,7 +321,9 @@ export function armPicker(
     evt.stopPropagation();
     const { granularity, detail } = refineGranularity(target, clickTarget, path, evt);
     const figure = watchedFigure(target);
-    onPicked({ ...pickedAs(target, figure), granularity, detail, figure });
+    const picked = { ...pickedAs(target, figure), granularity, detail, figure };
+    onPicked(picked);
+    if (onPicture) void pictureForPick(model, target, picked, onPicture);
   }
 
   // The pointer left the window (no move reaches the page any more) or the window lost focus: the preview goes.

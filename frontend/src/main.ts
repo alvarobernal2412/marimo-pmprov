@@ -92,6 +92,15 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
       () => {
         resetPickBtn();
       },
+      // the picture of a host-named anchor comes after the pick: it goes into the selection if that pick is still the one selected
+      (picked, snapshot) => {
+        const current = (model.get("selection") as Record<string, unknown>) ?? {};
+        const now = current.artifact as Record<string, unknown> | undefined;
+        if (!now || now.artifactId !== picked.artifactId || now.artifactName !== picked.artifactName) return;
+        if (now.granularity !== picked.granularity || now.detail !== picked.detail) return;
+        model.set("selection", { ...current, artifact: { ...now, snapshot } });
+        model.save_changes();
+      },
     );
   });
 
