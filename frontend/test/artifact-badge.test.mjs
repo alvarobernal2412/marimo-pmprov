@@ -10,51 +10,79 @@ const bundled = await build({
   write: false,
   logLevel: "silent",
 });
-globalThis.document = {
-  createElement: () => ({ className: "", textContent: "", dataset: {}, title: "" }),
+// A chip is a tiny element; a root answers querySelectorAll with its chips. Elements are kept (never rebuilt) across a refresh.
+const chip = () => {
+  const attrs = new Set(["pw-artifact-badge"]);
+  return {
+    dataset: {}, title: "", textContent: "",
+    set className(v) { attrs.clear(); v.split(/\s+/).filter(Boolean).forEach((c) => attrs.add(c)); },
+    get className() { return [...attrs].join(" "); },
+    classList: { add: (c) => attrs.add(c), remove: (c) => attrs.delete(c), contains: (c) => attrs.has(c) },
+  };
 };
-const { artifactBadge, syncPresentNames } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
+globalThis.document = { createElement: chip };
+const { artifactBadge, refreshBadges } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
+const rootOf = (...chips) => ({ querySelectorAll: () => chips });
 
 const entry = (name) => ({ name, label: name.split("#")[0], kind: "table", cell: "c1", objectId: "o1", chartIndex: null, artifactId: "a-" + name });
 const model = (host_names, names) => ({ get: (k) => (k === "host_names" ? host_names : k === "artifact_map" ? names.map(entry) : null) });
 const ref = (artifactName, extra = {}) => ({ artifactId: "x", artifactName, granularity: "cell", detail: "table row 1, column a = 2", ...extra });
 const MISSING = "pw-artifact-badge--missing";
+const NORMAL = "df@2 · Cell: table row 1, column a = 2";
+const shown = (names, r, host = true) => {
+  const el = artifactBadge(r);
+  refreshBadges(model(host, names), [rootOf(el)]);
+  return el;
+};
+
+test("a freshly built chip reads as before", () => {
+  const el = artifactBadge(ref("df@2#5ebf239c"));
+  assert.equal(el.textContent, NORMAL);
+  assert.ok(!el.className.includes(MISSING));
+});
 
 test("a name present in the map reads as before", () => {
-  syncPresentNames(model(true, ["df@2#5ebf239c"]));
-  const el = artifactBadge(ref("df@2#5ebf239c"));
-  assert.equal(el.textContent, "df@2 · Cell: table row 1, column a = 2");
+  const el = shown(["df@2#5ebf239c"], ref("df@2#5ebf239c"));
+  assert.equal(el.textContent, NORMAL);
   assert.ok(!el.className.includes(MISSING));
 });
 
 test("a name absent from the map reads not found, with the missing class", () => {
-  syncPresentNames(model(true, ["other"]));
-  const el = artifactBadge(ref("df@2#5ebf239c"));
+  const el = shown(["other"], ref("df@2#5ebf239c"));
   assert.equal(el.textContent, "df@2 · not found");
   assert.ok(el.className.includes(MISSING));
 });
 
 test("without host_names nothing changes, even when absent", () => {
-  syncPresentNames(model(false, []));
-  const el = artifactBadge(ref("df@2#5ebf239c"));
-  assert.equal(el.textContent, "df@2 · Cell: table row 1, column a = 2");
+  const el = shown([], ref("df@2#5ebf239c"), false);
+  assert.equal(el.textContent, NORMAL);
   assert.ok(!el.className.includes(MISSING));
 });
 
 test("same label with another guard is not found", () => {
-  syncPresentNames(model(true, ["df@2#6d160698"]));
-  assert.equal(artifactBadge(ref("df@2#5ebf239c")).textContent, "df@2 · not found");
+  assert.equal(shown(["df@2#6d160698"], ref("df@2#5ebf239c")).textContent, "df@2 · not found");
 });
 
-test("a map update with the name clears the mark", () => {
-  syncPresentNames(model(true, []));
-  assert.equal(artifactBadge(ref("df@2#5ebf239c")).textContent, "df@2 · not found");
-  syncPresentNames(model(true, ["df@2#5ebf239c"]));
-  assert.ok(!artifactBadge(ref("df@2#5ebf239c")).className.includes(MISSING));
+test("a map update changes the same chip in place, both ways", () => {
+  const el = artifactBadge(ref("df@2#5ebf239c"));
+  const root = rootOf(el);
+  refreshBadges(model(true, []), [root]);
+  assert.equal(el.textContent, "df@2 · not found");
+  refreshBadges(model(true, ["df@2#5ebf239c"]), [root]);
+  assert.equal(el.textContent, NORMAL);
+  assert.ok(!el.className.includes(MISSING));
 });
 
 test("an anchor with no artifact name is never marked", () => {
-  syncPresentNames(model(true, []));
-  const el = artifactBadge(ref("", { granularity: "dataset", detail: "" }));
+  const el = shown([], ref("", { granularity: "dataset", detail: "" }));
   assert.ok(!el.className.includes(MISSING));
+});
+
+test("two panels do not affect each other", () => {
+  const hosted = artifactBadge(ref("df@2#5ebf239c"));
+  const plain = artifactBadge(ref("df@2#5ebf239c"));
+  refreshBadges(model(true, []), [rootOf(hosted)]);
+  refreshBadges(model(false, []), [rootOf(plain)]);
+  assert.equal(hosted.textContent, "df@2 · not found");
+  assert.equal(plain.textContent, NORMAL);
 });

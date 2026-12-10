@@ -11,7 +11,7 @@ import { armSidebarResize } from "./sidebar-resize";
 import { armChartCapture } from "./chart-capture";
 import { armChartRestore } from "./chart-restore";
 import { armHostTags } from "./host-tags";
-import { syncPresentNames } from "./components/artifact-badge";
+import { refreshBadges } from "./components/artifact-badge";
 import { armLiveRestore } from "./live-restore";
 import { armChatDrawer } from "./chat-drawer";
 import { armTableControl } from "./table-control";
@@ -193,6 +193,11 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   }
 
   function renderBody(): void {
+    drawBody();
+    refreshBadges(model, [body, treeContent]);
+  }
+
+  function drawBody(): void {
     const visibleTabs = getVisibleTabs();
     let activeTab = model.get("active_tab") as string;
     if (!visibleTabs.includes(activeTab)) {
@@ -228,17 +233,22 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   // (e.g. a half-typed annotation), so only re-render when the tree differs.
   let lastTreeSignature = JSON.stringify(model.get("tree"));
 
-  syncPresentNames(model);
   renderTabs();
   renderBody();
 
-  // An anchor whose name is not on the page reads "not found" (only with host_names); redrawn when the page's names change.
-  const onNames = () => {
-    syncPresentNames(model);
-    renderBody();
-  };
+  // An anchor whose name is not on the page reads "not found" (only with host_names). The chips change in place when the page's
+  // names change: no redraw, so the scroll position and a card being edited are kept.
+  const onNames = () => refreshBadges(model, [body, treeContent]);
   model.on("change:artifact_map", onNames);
   model.on("change:host_names", onNames);
+  // A card redraws its own chips (e.g. after cancelling an edit); they are marked again as they appear.
+  if (typeof MutationObserver !== "undefined") {
+    const marking = el as HTMLElement & { _pwBadgeWatch?: MutationObserver };
+    marking._pwBadgeWatch?.disconnect();
+    marking._pwBadgeWatch = new MutationObserver(onNames);
+    marking._pwBadgeWatch.observe(body, { childList: true, subtree: true });
+    marking._pwBadgeWatch.observe(treeContent, { childList: true, subtree: true });
+  }
   model.on("change:active_tab", () => {
     renderTabs();
     renderBody();

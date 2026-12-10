@@ -10,33 +10,41 @@ export const GRANULARITY_LABEL: Record<string, string> = {
   chart_selection: "Chart selection",
 };
 
-// The names the page holds right now, set only when the panel hosts names (host_names); null otherwise, and then no chip is marked.
-let presentNames: Set<string> | null = null;
+const MISSING = "pw-artifact-badge--missing";
 
-/** Called with the panel's model before the lists draw and on every change of `host_names` or `artifact_map`. */
-export function syncPresentNames(model: { get(key: string): unknown }): void {
-  presentNames = model.get("host_names") ? new Set(parseHostMap(model.get("artifact_map")).map((e) => e.name)) : null;
+/** The names the page holds, per panel model; null when the panel does not host names (host_names), so no chip is marked. */
+function presentNames(model: { get(key: string): unknown }): Set<string> | null {
+  return model.get("host_names") ? new Set(parseHostMap(model.get("artifact_map")).map((e) => e.name)) : null;
 }
 
-/** An anchor whose name is not on the page (only while names are hosted); an anchor with no name is never missing. */
-export function isMissing(name: string | null | undefined): boolean {
-  return presentNames !== null && !!name && !presentNames.has(name);
+/**
+ * Marks, in place, the anchor chips under `roots` whose name is not on the page (only while the model hosts names; an anchor with
+ * no name is never marked). Nothing is rebuilt, so scroll position and a card being edited stay as they are.
+ */
+export function refreshBadges(model: { get(key: string): unknown }, roots: ParentNode[]): void {
+  const present = presentNames(model);
+  for (const root of roots) {
+    root.querySelectorAll<HTMLElement>(".pw-artifact-badge").forEach((el) => {
+      const name = el.dataset.artifactName ?? "";
+      const missing = present !== null && name !== "" && !present.has(name);
+      const text = missing ? `${labelOf(name)} · not found` : (el.dataset.badgeText ?? "");
+      if (el.textContent !== text) el.textContent = text; // only a real change, so a watcher on these roots settles
+      if (missing) el.classList.add(MISSING);
+      else el.classList.remove(MISSING);
+    });
+  }
 }
 
 export function artifactBadge(ref: ArtifactRefJson): HTMLElement {
   const el = document.createElement("span");
   el.className = "pw-artifact-badge";
-  if (isMissing(ref.artifactName)) {
-    el.className += " pw-artifact-badge--missing";
-    el.textContent = `${labelOf(ref.artifactName)} · not found`;
-    el.dataset.artifactId = ref.artifactId;
-    return el;
-  }
   const label = GRANULARITY_LABEL[ref.granularity] ?? ref.granularity;
   el.textContent = ref.detail
     ? `${labelOf(ref.artifactName)} · ${label}: ${shownDetail(ref.granularity, ref.detail)}`
     : `${labelOf(ref.artifactName)} · ${label}`;
   if (ref.detail && ref.granularity === "trace") el.title = ref.detail; // the whole name of a trace shown shortened
   el.dataset.artifactId = ref.artifactId;
+  el.dataset.artifactName = ref.artifactName ?? "";
+  el.dataset.badgeText = el.textContent;
   return el;
 }
