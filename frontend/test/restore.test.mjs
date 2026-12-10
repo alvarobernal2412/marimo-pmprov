@@ -11,7 +11,7 @@ const bundled = await build({
   write: false,
   logLevel: "silent",
 });
-const { mergeBuilderStates, restoreChartBuilders, marimoChartsKey, withDisplayedAggregation, fillAggregations, keepAggregations } = await import(
+const { mergeBuilderStates, restoreChartBuilders, marimoChartsKey, withDisplayedAggregation, fillAggregations, keepAggregations, readBuilderState } = await import(
   "data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64")
 );
 
@@ -230,4 +230,32 @@ test("while the page is open the recorded aggregation is written into the saved 
   assert.equal(keepAggregations(open, { storage, filename: "nb.py" }), false);
   assert.equal(keepAggregations(model({ capture_charts: false, chart_restore: { c1: [scatter("mean")] } }), { storage, filename: "nb.py" }), false);
   assert.equal(keepAggregations(open, { storage, filename: null }), false);
+});
+
+test("readBuilderState reads the table's own entry when there is one, else its cell's", async () => {
+  class El {
+    constructor(tag, attrs = {}, parent = null) { this.tag = tag; this.attrs = attrs; this.parentNode = parent; }
+    get tagName() { return this.tag.toUpperCase(); }
+    get id() { return this.attrs.id ?? ""; }
+    getAttribute(n) { return this.attrs[n] ?? null; }
+  }
+  const cell = new El("div", { id: "output-Hbol" });
+  const ui = new El("marimo-ui-element", { "object-id": "Hbol-1" }, cell);
+  const host = new El("marimo-table", {}, ui);
+  const store = {};
+  const saved = { Hbol: [tab("cell tab")], "Hbol-1": [tab("table tab")] };
+  const prev = { Element: globalThis.Element, ShadowRoot: globalThis.ShadowRoot, document: globalThis.document, window: globalThis.window };
+  globalThis.Element = El;
+  globalThis.ShadowRoot = class {};
+  globalThis.document = { querySelector: () => ({ textContent: "nb.py" }) };
+  globalThis.window = { localStorage: { getItem: (k) => store[k] ?? null } };
+  try {
+    store[marimoChartsKey("nb.py")] = JSON.stringify(Object.entries(saved));
+    assert.equal(readBuilderState(host).cellId, "Hbol-1");
+    assert.equal(readBuilderState(host).tabs[0].tabName, "table tab");
+    store[marimoChartsKey("nb.py")] = JSON.stringify([["Hbol", saved.Hbol]]);
+    assert.equal(readBuilderState(host).cellId, "Hbol");
+  } finally {
+    Object.assign(globalThis, prev);
+  }
 });

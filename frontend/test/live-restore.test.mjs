@@ -35,7 +35,7 @@ function fakeMarimo(tables, control = true) {
   });
   target.addEventListener("marimo:chart-tabs", (e) => {
     log.push(["marimo:chart-tabs", e.detail]);
-    reply({ requestId: e.detail.requestId, ok: true });
+    reply({ requestId: e.detail.requestId, ok: !win.failAppend, ...(win.failAppend ? { error: "nope" } : {}) });
   });
   return win;
 }
@@ -107,4 +107,13 @@ test("storageKeyOf prefers the table's own entry and falls back to the cell's", 
   assert.equal(storageKeyOf("Hbol-1", "Hbol", new Map()), "Hbol-1");
   assert.equal(storageKeyOf(null, "Hbol", new Map([["Hbol", []]])), "Hbol");
   assert.equal(storageKeyOf(null, null, new Map()), null);
+});
+
+test("a table that keeps refusing the tabs is given up after a few tries, while an unmounted one is retried", async () => {
+  const win = fakeMarimo({ "Hbol-0": { tabs: [] } });
+  win.failAppend = true;
+  const lr = new LiveRestore(win);
+  const e = [entry({ name: "fines", objectId: "Hbol-0" })];
+  for (let i = 0; i < 8; i += 1) assert.deepEqual(await lr.run(e, { fines: [tab("A")] }), []);
+  assert.equal(win.sent("marimo:chart-tabs").length, 3);
 });

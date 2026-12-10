@@ -22,6 +22,9 @@ export function storageKeyOf(objectId: string | null, cellId: string | null, sav
   return cellId;
 }
 
+/** After this many failed appends for one (name, table) the page gives up on it (a table not mounted yet is not a failure). */
+export const MAX_FAILED_APPENDS = 3;
+
 interface Answer {
   ok?: boolean;
   tabs?: { tabName?: string }[];
@@ -31,7 +34,8 @@ interface Answer {
 export class LiveRestore {
   private done = new Set<string>();
   private busy = new Set<string>();
-  constructor(private win: WindowLike, private timeoutMs = 5000, private clock?: Clock) {}
+  private failed = new Map<string, number>(); // failed appends per pair
+  constructor(private win: WindowLike, private timeoutMs = 5000, private clock?: Clock, private maxFailures = MAX_FAILED_APPENDS) {}
 
   private ask(kind: "state" | "chart_tabs", detail: Record<string, unknown>): Promise<Answer> {
     return new Promise((resolve) => {
@@ -57,7 +61,7 @@ export class LiveRestore {
         const table = entry.objectId;
         if (!table || !Array.isArray(recorded) || !recorded.length) return;
         const pair = `${entry.name}\u0000${table}`;
-        if (this.done.has(pair) || this.busy.has(table)) return;
+        if (this.done.has(pair) || this.busy.has(table) || (this.failed.get(pair) ?? 0) >= this.maxFailures) return;
         this.busy.add(table);
         try {
           const state = await this.ask("state", { table });
@@ -65,7 +69,10 @@ export class LiveRestore {
           const missing = tabsToAdd(recorded, Array.isArray(state.tabs) ? state.tabs : []);
           if (missing.length) {
             const added = await this.ask("chart_tabs", { table, mode: "append", select: false, tabs: missing });
-            if (!added.ok) return;
+            if (!added.ok) {
+              this.failed.set(pair, (this.failed.get(pair) ?? 0) + 1);
+              return;
+            }
           }
           this.done.add(pair);
           restored.push(entry.name);
