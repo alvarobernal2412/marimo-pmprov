@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.1
+
+### Changed
+- **A refresh of the tree opens one connection.** The graph of the history is read on the connection of the first run of reads, and
+  the wait for the tracker's writer (`settle`) opens none with pmprov 0.12.1 (`storage.settle()`). Before, a refresh after a few
+  new steps opened three. With an older pmprov nothing changes.
+
 ## 0.21.0
 
 ### Changed
