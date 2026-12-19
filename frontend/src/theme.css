@@ -162,9 +162,9 @@ body.pw-picking-active * { cursor: crosshair !important; }
 .pw-composer {
   display: flex; flex-direction: column; gap: 6px;
   border: 1px solid #CBD5E1; border-radius: 10px; padding: 8px; margin-bottom: 12px;
-  background: white;
+  background: transparent; /* the sidebar's own background, whatever the host gives it */
 }
-@media (prefers-color-scheme: dark) { .pw-composer { background: #1E293B; border-color: #334155; } }
+@media (prefers-color-scheme: dark) { .pw-composer { border-color: #334155; } }
 .pw-composer:focus-within { border-color: #0EA5E9; }
 .pw-composer textarea, .pw-composer input, .pw-ann textarea, .pw-ann input {
   width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; padding: 5px 7px;
