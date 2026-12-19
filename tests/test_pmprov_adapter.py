@@ -983,3 +983,28 @@ def test_the_tree_of_a_long_history_is_read_on_a_few_connections(tmp_path, monke
     assert tree == expected and len(tree.nodes) == 60
     assert tree.nodes[rt._current_state_id].annotations[0].note == "the last one"
     assert len(opened) <= 8, f"{len(opened)} connections for 60 steps"
+
+
+def test_a_refresh_after_a_few_new_steps_opens_one_connection(tmp_path, monkeypatch):
+    """The sidebar reads its tree after every action: the graph and the new steps' details come on one connection."""
+    import tracker.storage as storage_module
+
+    storage = StorageBackend(db_path=tmp_path / "prov.db", artifact_dir=tmp_path / "art")
+    if not callable(getattr(storage, "settle", None)):
+        pytest.skip("needs pmprov 0.12.1 (storage.settle)")
+    rt = RuntimeTracker(storage=storage, session_id="t", history_name="short")
+    adapter = PmprovAdapter(rt)
+    for i in range(5):
+        rt.trace_step(func=lambda n: None, func_name="note", raw_line=f"note({i})", args=[i], kwargs={}, targets=[])
+    adapter.get_tree()
+    for i in range(5, 9):
+        rt.trace_step(func=lambda n: None, func_name="note", raw_line=f"note({i})", args=[i], kwargs={}, targets=[])
+    adapter.settle()
+
+    module = storage_module._duckdb if storage_module._BACKEND == "duckdb" else storage_module._sqlite3
+    opened, connect = [], module.connect
+    monkeypatch.setattr(module, "connect", lambda *a, **k: opened.append(1) or connect(*a, **k))
+    tree = adapter.get_tree()
+
+    assert len(tree.nodes) == 9
+    assert len(opened) == 1, f"{len(opened)} connections for a refresh with 4 new steps"

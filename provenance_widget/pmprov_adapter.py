@@ -219,7 +219,11 @@ class PmprovAdapter:
         yet. A single no-op task submitted to the same (FIFO, single-worker)
         executor only completes once everything ahead of it has.
         """
-        self._rt.storage._executor.submit(lambda: None).result()
+        settle = getattr(self._rt.storage, "settle", None)  # pmprov 0.12.1: waits without opening a connection
+        if callable(settle):
+            settle()
+        else:
+            self._rt.storage._executor.submit(lambda: None).result()
 
     def get_tree(self) -> ProvenanceTree:
         with self._tree_lock:
@@ -250,6 +254,7 @@ class PmprovAdapter:
 
     def _build_tree_reading(self, reads: _ReadBlocks) -> ProvenanceTree:
         history_id = self._rt._history.history_id
+        reads.before_read()  # the graph is read on the connection of the first run of reads, not on one of its own
         graph = self._rt.storage.load_graph(history_id)
         states_by_id = {s["state_id"]: s for s in graph["states"]}
         steps = sorted(graph["steps"], key=lambda s: s["timestamp"])
@@ -563,11 +568,12 @@ class PmprovAdapter:
         reads = None
         try:
             self.settle()
+            reads = self._read_blocks()
+            reads.before_read()
             graph = self._rt.storage.load_graph(self._rt._history.history_id)
             stored, known = graph["steps"], {s["state_id"] for s in graph["states"]}
             pictured = {s["output_state_id"] for s in stored if str(s.get("raw_line") or "").startswith("chart_image")}
             charts = []
-            reads = self._read_blocks()
             for step in sorted(stored, key=lambda s: s["timestamp"]):
                 name, state_id = step["func_name"], step["output_state_id"]
                 if name not in ("visualize_chart", REMOVE_STEP) or state_id not in known:
