@@ -94,6 +94,7 @@ def _picture_of(png: bytes | None) -> bytes | None:
     return bytes(png)
 
 
+READS_PER_BLOCK = 25  # how many reads of the store share one connection (see _ReadBlocks)
 REMOVE_STEP = "remove_chart_tabs"  # the step `forget_chart_tabs` records: chart tabs that were taken away
 
 
@@ -128,6 +129,39 @@ def _agent_of(row: dict | None) -> Agent | None:
         display_name=row.get("name") or row.get("username") or row["agent_id"],
         model=row.get("model") or None,
     )
+
+
+class _ReadBlocks:
+    """A run of small reads of the store on shared connections.
+
+    pmprov opens a connection for every read (about 0.1 s on DuckDB), which one read per step of a history makes slow. From
+    pmprov 0.12, `storage.reading()` gives the reads of one thread one connection, and holds the store meanwhile; so call
+    `before_read()` ahead of each read and `close()` at the end, and the reads share a connection `READS_PER_BLOCK` at a time,
+    letting the tracker's writer and the other readers in between. Reads only: a write waited for inside a block never ends.
+    With an older pmprov (or `None`) every read opens its own connection, as before."""
+
+    def __init__(self, storage: Any, size: int = READS_PER_BLOCK) -> None:
+        opener = getattr(storage, "reading", None)
+        self._open = opener if callable(opener) else None
+        self._size = size
+        self._block = None
+        self._reads = 0
+
+    def before_read(self) -> None:
+        if self._open is None:
+            return
+        if self._block is not None and self._reads >= self._size:
+            self.close()
+        if self._block is None:
+            block = self._open()
+            block.__enter__()
+            self._block, self._reads = block, 0
+        self._reads += 1
+
+    def close(self) -> None:
+        block, self._block = self._block, None
+        if block is not None:
+            block.__exit__(None, None, None)
 
 
 class PmprovAdapter:
@@ -203,8 +237,18 @@ class PmprovAdapter:
         else:
             self._dirty_annotations.add(state_id)
 
+    def _read_blocks(self) -> _ReadBlocks:
+        return _ReadBlocks(self._rt.storage)
+
     def _build_tree(self) -> ProvenanceTree:
         self.settle()
+        reads = self._read_blocks()
+        try:
+            return self._build_tree_reading(reads)
+        finally:
+            reads.close()
+
+    def _build_tree_reading(self, reads: _ReadBlocks) -> ProvenanceTree:
         history_id = self._rt._history.history_id
         graph = self._rt.storage.load_graph(history_id)
         states_by_id = {s["state_id"]: s for s in graph["states"]}
@@ -248,6 +292,7 @@ class PmprovAdapter:
             cached = self._nodes.get(output_id)
             if cached is not None:
                 if self._all_annotations_dirty or output_id in self._dirty_annotations:
+                    reads.before_read()
                     cached.annotations = self._load_annotations(output_id)
                 nodes[output_id] = cached
                 running_rows[output_id] = cached.delta.row_count_after
@@ -258,7 +303,9 @@ class PmprovAdapter:
                     display_root_id = output_id
                 continue
 
+            reads.before_read()
             detail = self._rt.storage.load_state_detail(output_id)
+            annotations = self._load_annotations(output_id)
             op_info = detail.get("operation") or {}
             delta_info = detail.get("delta") or {}
             branch_name = detail.get("branch_name") or state["branch_id"]
@@ -297,7 +344,7 @@ class PmprovAdapter:
                     row_count_before=rows_before,
                     row_count_after=rows_after,
                 ),
-                annotations=self._load_annotations(output_id),
+                annotations=annotations,
                 agent=_agent_of(detail.get("agent")),
             )
 

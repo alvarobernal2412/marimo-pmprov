@@ -13,7 +13,7 @@ from tracker.storage import DuckDBSQLiteBackend as StorageBackend
 from tracker.runtime import RuntimeTracker
 import tracker  # noqa: F401 — patches annotate()/tag() onto RuntimeTracker
 
-from provenance_widget.pmprov_adapter import PmprovAdapter
+from provenance_widget.pmprov_adapter import PmprovAdapter, _ReadBlocks
 
 
 @pytest.fixture
@@ -954,3 +954,32 @@ def test_record_chart_as_an_agent_is_that_agents_step_and_the_default_is_the_ana
     kinds = {sid: tree.nodes[sid].agent.agent_type for sid in (by_agent["stateId"], by_id["stateId"], by_analyst["stateId"], by_unknown["stateId"])}
     assert list(kinds.values()) == ["ai", "ai", "human", "human"]
     assert tree.nodes[by_agent["stateId"]].agent.model == "claude-test-1"
+
+
+
+def test_the_tree_of_a_long_history_is_read_on_a_few_connections(tmp_path, monkeypatch):
+    """One read per step used to open one connection each (about 0.1 s on DuckDB): the reads now share connections, in runs
+    short enough that the store is never held for long."""
+    import tracker.storage as storage_module
+
+    storage = StorageBackend(db_path=tmp_path / "prov.db", artifact_dir=tmp_path / "art")
+    if not callable(getattr(storage, "reading", None)):
+        pytest.skip("needs pmprov 0.12 (storage.reading)")
+    rt = RuntimeTracker(storage=storage, session_id="t", history_name="long")
+    for i in range(60):
+        rt.trace_step(func=lambda n: None, func_name="note", raw_line=f"note({i})", args=[i], kwargs={}, targets=[])
+    _annotate(rt, rt._current_state_id, "the last one")
+    plain = PmprovAdapter(rt)
+    monkeypatch.setattr(plain, "_read_blocks", lambda: _ReadBlocks(None))
+    expected = plain.get_tree()
+
+    module = storage_module._duckdb if storage_module._BACKEND == "duckdb" else storage_module._sqlite3
+    opened, connect = [], module.connect
+    adapter = PmprovAdapter(rt)
+    adapter.settle()
+    monkeypatch.setattr(module, "connect", lambda *a, **k: opened.append(1) or connect(*a, **k))
+    tree = adapter.get_tree()
+
+    assert tree == expected and len(tree.nodes) == 60
+    assert tree.nodes[rt._current_state_id].annotations[0].note == "the last one"
+    assert len(opened) <= 8, f"{len(opened)} connections for 60 steps"
