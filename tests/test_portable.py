@@ -110,6 +110,21 @@ def test_left_out_values_are_named_by_their_variable(tmp_path):
     assert left_out == [("event_log", 5000)]
 
 
+def test_export_names_a_file_after_its_variable(tmp_path):
+    import pandas as pd
+    from tracker import DuckDBSQLiteBackend, RuntimeTracker
+
+    storage = DuckDBSQLiteBackend(db_path=tmp_path / "provenance.db", artifact_dir=tmp_path / "artifacts")
+    rt = RuntimeTracker(storage=storage, session_id="t", history_name="test")
+    rt.trace_step(func=lambda: pd.DataFrame({"v": list(range(2000))}), func_name="make", raw_line="a = make()",
+                  args=[], kwargs={}, targets=["a"])
+    storage.settle()  # the rows are written in batches; the file is free to read once they have landed
+
+    _, left_out = zip_provenance(tmp_path, max_artifact_bytes=10)
+
+    assert [name for name, _size in left_out] == ["a"]
+
+
 def test_a_copy_of_the_whole_log_is_left_out_by_default_and_maps_and_tables_stay(tmp_path):
     folder = _folder(tmp_path, {"map.plotly.json": 20_000, "table.parquet": 4_000, "log_copy.parquet": 1_050_000})
 

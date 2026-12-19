@@ -543,6 +543,59 @@ def test_a_step_that_returns_a_tuple_names_every_variable_it_bound(rt, event_log
     assert adapter.variables_for_artifact(state, "no-such-state") == []
 
 
+def _labelled_step(rt, raw_line, targets, func_name="component", n=1):
+    rt.trace_step(func=lambda: pd.DataFrame({"v": list(range(n))}), func_name=func_name, raw_line=raw_line,
+                  args=[], kwargs={}, targets=targets)
+    return rt._current_state_id
+
+
+@needs_bindings
+def test_an_annotation_on_a_several_target_step_gives_its_output(rt):
+    state = _labelled_step(rt, "m.result, m.variants = component()", ["m.result", "m.variants"], n=3)
+    _settle(rt)
+    adapter = PmprovAdapter(rt)
+
+    assert adapter.variable_for_artifact(state, state) == "m.result, m.variants"
+    assert adapter.variables_for_artifact(state, state) == ["m.result, m.variants"]
+    assert len(adapter.snapshot(state, ["m.result, m.variants"])["m.result, m.variants"]) == 3
+
+
+@needs_bindings
+def test_an_annotation_on_a_no_target_step_gives_its_output_at_that_state(rt):
+    state = _labelled_step(rt, "agent.run()", [], func_name="agent_step", n=2)
+    _settle(rt)
+    adapter = PmprovAdapter(rt)
+
+    label = adapter.variable_for_artifact(state, state)
+    assert label is not None and label.startswith("dataframe_")
+    assert adapter.snapshot_bindings(state) == {label}
+    assert len(adapter.snapshot(state)[label]) == 2
+
+
+@needs_bindings
+def test_a_later_state_does_not_list_a_no_target_output(rt):
+    first = _labelled_step(rt, "agent.run()", [], func_name="agent_step")
+    later = _labelled_step(rt, "a = make()", ["a"], func_name="make", n=4)
+    _settle(rt)
+    adapter = PmprovAdapter(rt)
+
+    assert len(adapter.snapshot_bindings(first)) == 1
+    assert adapter.snapshot_bindings(later) == {"a"}
+    assert set(adapter.snapshot(later)) == {"a"}
+
+
+@needs_bindings
+def test_snapshot_produced_names_only_what_the_step_bound(rt):
+    first = _labelled_step(rt, "agent.run()", [], func_name="agent_step")
+    later = _labelled_step(rt, "a = make()", ["a"], func_name="make", n=4)
+    _settle(rt)
+    adapter = PmprovAdapter(rt)
+
+    assert len(adapter.snapshot_produced(first, None)) == 1
+    assert adapter.snapshot_produced(later, first) == {"a"}  # the earlier label is dropped, not reported
+
+
+
 # --- charts built in marimo's Visualize tab -------------------------------------------------------------------------------------
 
 

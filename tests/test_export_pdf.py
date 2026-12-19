@@ -295,6 +295,67 @@ def test_a_tuple_step_with_two_things_to_show_is_not_guessed():
     assert "could not be recovered" in text_of(panel.export_pdf())
 
 
+def _real_panel(tmp_path, steps):
+    """A panel over real pmprov (the adapter), after *steps* = [(raw_line, targets, rows or a function)] have been traced."""
+    from types import SimpleNamespace
+
+    from tracker.runtime import RuntimeTracker
+    from tracker.storage import DuckDBSQLiteBackend
+
+    from provenance_widget.pmprov_adapter import PmprovAdapter
+
+    storage = DuckDBSQLiteBackend(db_path=tmp_path / "prov.db", artifact_dir=tmp_path / "art")
+    rt = RuntimeTracker(storage=storage, session_id="t", history_name="test")
+    states = []
+    for raw_line, targets, rows in steps:
+        rt.trace_step(func=rows if callable(rows) else (lambda rows=rows: pd.DataFrame({"v": list(range(rows))})), func_name="make", raw_line=raw_line,
+                      args=[], kwargs={}, targets=targets)
+        states.append(rt._current_state_id)
+    adapter = PmprovAdapter(rt)
+    adapter.settle()
+    panel = ProvenancePanel(adapter, mode="reviewer")
+    panel.widget.tree = {"nodes": {state: _node(state, None, "make") for state in states}}
+    return panel, states, lambda state: SimpleNamespace(state_id=state)
+
+
+def test_the_value_of_an_annotation_on_a_several_target_step_comes_back_at_that_state(tmp_path):
+    panel, (state,), row = _real_panel(tmp_path, [("m.result, m.variants = make()", ["m.result", "m.variants"], 3)])
+    ref = {"artifactId": state, "artifactName": state}
+
+    value = panel._artifact_value(row(state), ref)
+
+    assert value is not None and len(value) == 3
+
+
+def test_the_value_of_an_annotation_on_a_no_target_step_comes_back_at_that_state(tmp_path):
+    panel, (state, later), row = _real_panel(tmp_path, [("agent.run()", [], 2), ("a = make()", ["a"], 4)])
+    ref = {"artifactId": state, "artifactName": state}
+
+    value = panel._artifact_value(row(state), ref)
+
+    assert value is not None and len(value) == 2
+    assert panel._artifact_value(row(later), {"artifactId": later, "artifactName": "a"}).shape[0] == 4  # the next step is unaffected
+
+
+def test_a_report_with_a_note_on_a_several_target_step_shows_its_table(tmp_path):
+    panel, (state,), _ = _real_panel(tmp_path, [("m.result, m.variants = make()", ["m.result", "m.variants"], 3)])
+    ref = {"artifactId": state, "artifactName": state, "granularity": "chart_selection", "detail": None}
+    panel.widget.commits = [{"stateId": state, "annotation": _annotation("a", "x", "2026-01-01T10:00:00Z", artifacts=[ref])}]
+
+    assert "could not be recovered" not in text_of(panel.export_pdf())
+
+
+def test_a_tuple_step_on_real_pmprov_still_shows_its_one_table(tmp_path):
+    # A tuple split is the several-target case that still reaches _shown_by_tuple_step: variable_for_artifact gives None for it.
+    panel, (state,), row = _real_panel(
+        tmp_path, [("frame, info = make()", ["frame", "info"], lambda: (pd.DataFrame({"v": [1, 2]}), {"rows": 2}))]
+    )
+
+    value = panel._artifact_value(row(state), {"artifactId": state, "artifactName": state})
+
+    assert value is not None and len(value) == 2
+
+
 # --- what the report says about a pin, and how it marks it ---------------------------------------------------------------
 
 
