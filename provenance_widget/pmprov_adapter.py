@@ -553,28 +553,37 @@ class PmprovAdapter:
 
     def _read_recorded_charts(self) -> None:
         """Read once, from the stored steps (oldest first, so later ones win), what the recorded charts left behind. Call it with
-        the chart lock held. On trouble reading the history nothing is known, and charts are recorded as new."""
+        the chart lock held. On trouble reading the history nothing is known, and charts are recorded as new.
+
+        Only the chart steps and the removals are read in full: the tree of the whole history is not built for this (one read per
+        step, which made the first table of a long history wait for seconds)."""
         if self._last_chart is not None:
             return
         self._last_chart, self._chart_tabs, self._cell_tabs, self._chart_answers = {}, {}, {}, {}
+        reads = None
         try:
             self.settle()
-            stored = self._rt.storage.load_graph(self._rt._history.history_id)["steps"]
+            graph = self._rt.storage.load_graph(self._rt._history.history_id)
+            stored, known = graph["steps"], {s["state_id"] for s in graph["states"]}
             pictured = {s["output_state_id"] for s in stored if str(s.get("raw_line") or "").startswith("chart_image")}
             charts = []
-            for state_id, node in self.get_tree().nodes.items():
-                if node.operation.name == REMOVE_STEP:
+            reads = self._read_blocks()
+            for step in sorted(stored, key=lambda s: s["timestamp"]):
+                name, state_id = step["func_name"], step["output_state_id"]
+                if name not in ("visualize_chart", REMOVE_STEP) or state_id not in known:
+                    continue
+                reads.before_read()
+                params = self._readable_params(self._rt.storage.load_state_detail(state_id).get("params", []))
+                if name == REMOVE_STEP:
                     try:
-                        gone, tables = json.loads(node.params.get("tabs") or "[]"), json.loads(node.params.get("tables") or "[]")
+                        gone, tables = json.loads(params.get("tabs") or "[]"), json.loads(params.get("tables") or "[]")
                     except ValueError:
                         continue
-                    cell = str(node.params.get("cell") or "")
+                    cell = str(params.get("cell") or "")
                     _drop_tabs(self._cell_tabs, [cell] if cell else list(self._cell_tabs), gone)
                     charts.append((None, {"removed": gone, "tables": tables, "cellId": cell}))
                     continue
-                if node.operation.name != "visualize_chart":
-                    continue
-                table, settings = str(node.params.get("table", "")), dict(node.params.get("settings") or {})
+                table, settings = str(params.get("table", "")), dict(params.get("settings") or {})
                 self._last_chart[table] = settings
                 self._chart_answers[_chart_key(table, settings)] = {
                     "stateId": state_id,
@@ -582,7 +591,7 @@ class PmprovAdapter:
                     "artifactName": _chart_title(table, settings),
                 }
                 try:
-                    raw = node.params.get("builder")
+                    raw = params.get("builder")
                     builder = valid_builder_state(json.loads(raw) if isinstance(raw, str) else raw)
                 except ValueError:
                     continue  # a step whose builder state is not readable adds nothing
@@ -594,6 +603,9 @@ class PmprovAdapter:
             self._chart_tabs = recorded_chart_tabs(charts)
         except Exception:
             pass
+        finally:
+            if reads is not None:
+                reads.close()
 
     def _load_annotations(self, state_id: str) -> list[Annotation]:
         """Translate pmprov's stored annotations/tags for *state_id* into this

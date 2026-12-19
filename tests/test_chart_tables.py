@@ -225,3 +225,24 @@ def test_tabs_that_tables_shared_before_are_restored_on_the_table_they_belong_to
     resumed = opened()
     cells = {"local_attributes": "new-local", "global_attributes": "new-global"}
     assert resumed.charts_to_restore(cells) == {"new-local": [BAR, SCATTER_MEAN]}
+
+
+def test_the_recorded_charts_are_read_without_reading_every_step(opened, monkeypatch):
+    """Opening a long history reads the chart steps alone: the whole tree is not built for it, and no other step is read."""
+    adapter = opened()
+    for i in range(12):
+        adapter._rt.trace_step(func=lambda n: None, func_name="other", raw_line=f"other({i})", args=[i], kwargs={}, targets=[])
+    adapter.record_chart("a", "local_attributes", BAR_SETTINGS, PNG, builder={"cellId": "c1", "tabs": [BAR]})
+    adapter.record_chart("a", "case_log", SCATTER_SETTINGS, PNG, builder={"cellId": "c2", "tabs": [BAR, SCATTER_MEAN]})
+    adapter.forget_chart_tabs(["Bar Chart"], tables=["case_log"], cell="c2")
+    expected = (adapter.chart_tabs_by_table(), adapter.charts_to_restore())
+
+    resumed = opened()
+    read = []
+    detail = resumed._rt.storage.load_state_detail
+    monkeypatch.setattr(resumed._rt.storage, "load_state_detail", lambda state_id: read.append(state_id) or detail(state_id))
+    monkeypatch.setattr(resumed, "_build_tree", lambda: pytest.fail("the tree was built to read the charts"))
+
+    assert (resumed.chart_tabs_by_table(), resumed.charts_to_restore()) == expected
+    assert expected[0] == {"local_attributes": [BAR], "case_log": [SCATTER_MEAN]}
+    assert len(read) == 3, "the two charts and the removal"
