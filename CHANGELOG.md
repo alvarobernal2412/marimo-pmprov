@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.21.0
+
+### Changed
+- **A long history opens faster.** The charts recorded for the tables (`chart_tabs_by_table`, `charts_to_restore`) are read from
+  the chart steps and the removals alone. Before, the tree of the whole history was built for it, one read per step, on the thread
+  that asked: the first table of a history of 40 steps waited about 6 s.
+- **The tree is read on a few connections.** With pmprov 0.12 the reads of a tree build share connections, 25 reads at a time
+  (`storage.reading()`), where each read opened its own before (about 0.1 s each on DuckDB). With an older pmprov nothing changes.
+
 ## 0.20.0
 
 ### Added
