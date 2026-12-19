@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.2
+
+### Fixed
+- **The annotation form has the sidebar's background.** It was white (slate in dark mode) on a sidebar of another colour; it is
+  transparent now, so it shows whatever background the host gives the sidebar.
+
 ## 0.21.1
 
 ### Changed
