@@ -1,4 +1,4 @@
-// Tests of the "not found" mark on anchor chips (components/artifact-badge.ts), run with `npm test`.
+// Tests of the "not shown now" mark on anchor chips (components/artifact-badge.ts), run with `npm test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
@@ -47,9 +47,9 @@ test("a name present in the map reads as before", () => {
   assert.ok(!el.className.includes(MISSING));
 });
 
-test("a name absent from the map reads not found, with the missing class", () => {
+test("a name absent from the map reads not shown now, with the missing class", () => {
   const el = shown(["other"], ref("df@2#5ebf239c"));
-  assert.equal(el.textContent, "df@2 · not found");
+  assert.equal(el.textContent, "df@2 · not shown now");
   assert.ok(el.className.includes(MISSING));
 });
 
@@ -59,15 +59,15 @@ test("without host_names nothing changes, even when absent", () => {
   assert.ok(!el.className.includes(MISSING));
 });
 
-test("same label with another guard is not found", () => {
-  assert.equal(shown(["df@2#6d160698"], ref("df@2#5ebf239c")).textContent, "df@2 · not found");
+test("same label with another guard is not shown now", () => {
+  assert.equal(shown(["df@2#6d160698"], ref("df@2#5ebf239c")).textContent, "df@2 · not shown now");
 });
 
 test("a map update changes the same chip in place, both ways", () => {
   const el = artifactBadge(ref("df@2#5ebf239c"));
   const root = rootOf(el);
   refreshBadges(model(true, []), [root]);
-  assert.equal(el.textContent, "df@2 · not found");
+  assert.equal(el.textContent, "df@2 · not shown now");
   refreshBadges(model(true, ["df@2#5ebf239c"]), [root]);
   assert.equal(el.textContent, NORMAL);
   assert.ok(!el.className.includes(MISSING));
@@ -83,6 +83,6 @@ test("two panels do not affect each other", () => {
   const plain = artifactBadge(ref("df@2#5ebf239c"));
   refreshBadges(model(true, []), [rootOf(hosted)]);
   refreshBadges(model(false, []), [rootOf(plain)]);
-  assert.equal(hosted.textContent, "df@2 · not found");
+  assert.equal(hosted.textContent, "df@2 · not shown now");
   assert.equal(plain.textContent, NORMAL);
 });

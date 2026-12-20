@@ -236,8 +236,9 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): void {
   renderTabs();
   renderBody();
 
-  // An anchor whose name is not on the page reads "not found" (only with host_names). The chips change in place when the page's
-  // names change: no redraw, so the scroll position and a card being edited are kept.
+  // An anchor whose name is not shown by any cell that has run in this kernel reads "not shown now" (only with host_names): the
+  // name may not have run yet after a page load, or the notebook may be at an earlier version; it is not gone from the history.
+  // The chips change in place when the map of shown names changes: no redraw, so the scroll position and a card being edited are kept.
   const onNames = () => refreshBadges(model, [body, treeContent]);
   model.on("change:artifact_map", onNames);
   model.on("change:host_names", onNames);

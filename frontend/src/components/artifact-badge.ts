@@ -18,7 +18,7 @@ function presentNames(model: { get(key: string): unknown }): Set<string> | null 
 }
 
 /**
- * Marks, in place, the anchor chips under `roots` whose name is not on the page (only while the model hosts names; an anchor with
+ * Marks, in place, the anchor chips under `roots` whose name is not shown by any cell that has run in this kernel (only while the model hosts names; an anchor with
  * no name is never marked). Nothing is rebuilt, so scroll position and a card being edited stay as they are.
  */
 export function refreshBadges(model: { get(key: string): unknown }, roots: ParentNode[]): void {
@@ -27,7 +27,7 @@ export function refreshBadges(model: { get(key: string): unknown }, roots: Paren
     root.querySelectorAll<HTMLElement>(".pw-artifact-badge").forEach((el) => {
       const name = el.dataset.artifactName ?? "";
       const missing = present !== null && name !== "" && !present.has(name);
-      const text = missing ? `${labelOf(name)} · not found` : (el.dataset.badgeText ?? "");
+      const text = missing ? `${labelOf(name)} · not shown now` : (el.dataset.badgeText ?? "");
       if (el.textContent !== text) el.textContent = text; // only a real change, so a watcher on these roots settles
       if (missing) el.classList.add(MISSING);
       else el.classList.remove(MISSING);
