@@ -1030,7 +1030,12 @@ def test_the_tree_of_a_long_history_is_read_on_a_few_connections(tmp_path, monke
     opened, connect = [], module.connect
     adapter = PmprovAdapter(rt)
     adapter.settle()
-    monkeypatch.setattr(module, "connect", lambda *a, **k: opened.append(1) or connect(*a, **k))
+    def counted(*a, **k):  # only this store's connections: another test's backend may still be writing in this process
+        if a and str(a[0]) == str(storage.db_path):
+            opened.append(1)
+        return connect(*a, **k)
+
+    monkeypatch.setattr(module, "connect", counted)
     tree = adapter.get_tree()
 
     assert tree == expected and len(tree.nodes) == 60
@@ -1056,7 +1061,12 @@ def test_a_refresh_after_a_few_new_steps_opens_one_connection(tmp_path, monkeypa
 
     module = storage_module._duckdb if storage_module._BACKEND == "duckdb" else storage_module._sqlite3
     opened, connect = [], module.connect
-    monkeypatch.setattr(module, "connect", lambda *a, **k: opened.append(1) or connect(*a, **k))
+    def counted(*a, **k):  # only this store's connections: another test's backend may still be writing in this process
+        if a and str(a[0]) == str(storage.db_path):
+            opened.append(1)
+        return connect(*a, **k)
+
+    monkeypatch.setattr(module, "connect", counted)
     tree = adapter.get_tree()
 
     assert len(tree.nodes) == 9
