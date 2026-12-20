@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.3
+
+### Changed
+- **An anchor whose name is absent reads "not shown now".** A chip said "not found" when its table or chart is not shown by a
+  cell that has run in this kernel. That is also the case before the cells have run after a page load, and after the notebook went
+  back to an earlier version, so the wording no longer says the table is gone.
+
 ## 0.21.2
 
 ### Fixed
